@@ -448,3 +448,20 @@ table.stats-table {
   border: 0 !important;
 }
 .add-question-panel { width: min(640px, 100%); }
+.standalone-question-title {
+  display: block;
+  padding: 0;
+  margin: 0 0 4px;
+  border: 0;
+  background: transparent;
+  color: var(--text);
+  font: inherit;
+  font-size: 10px;
+  font-weight: 700;
+  text-align: left;
+  cursor: pointer;
+}
+
+.standalone-question-title:hover {
+  color: var(--accent);
+}

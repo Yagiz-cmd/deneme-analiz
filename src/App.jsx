@@ -421,6 +421,9 @@ function App() {
 
   const [exams, setExams] = useState([])
   const [repeatQuestions, setRepeatQuestions] = useState([])
+  const [standaloneQuestions, setStandaloneQuestions] = useState([])
+  const [standaloneAnnotatingImage, setStandaloneAnnotatingImage] = useState(null)
+  const [standaloneDeletingId, setStandaloneDeletingId] = useState('')
   const [isLoading, setIsLoading] = useState(true)
   const [loadError, setLoadError] = useState('')
   const [repeatError, setRepeatError] = useState('')
@@ -430,6 +433,7 @@ function App() {
   const [adminToken, setAdminToken] = useState(readStoredAdminToken)
   const [showAdminLogin, setShowAdminLogin] = useState(false)
   const [showCreateExam, setShowCreateExam] = useState(false)
+  const [showStandaloneQuestions, setShowStandaloneQuestions] = useState(false)
   const [showAddQuestion, setShowAddQuestion] = useState(false)
   const [showEditExam, setShowEditExam] = useState(false)
   const [reviewUpdatingId, setReviewUpdatingId] = useState('')
@@ -468,11 +472,64 @@ function App() {
           .filter((question) => question.exam)
         setRepeatQuestions(mappedReviewQuestions)
       }
+            const { data: standaloneRows, error: standaloneError } = await supabase
+        .from('da_questions')
+        .select('id, exam_id, question_number, topic_name, status, error_type, note, correct_option, needs_review, created_at')
+        .is('exam_id', null)
+        .order('created_at', { ascending: false })
+
+      if (standaloneError) {
+        console.error('Bağımsız sorular yüklenemedi:', standaloneError)
+        setStandaloneQuestions([])
+      } else {
+        const questionRows = standaloneRows || []
+const questionIds = questionRows.map((question) => question.id)
+let imageRows = []
+
+if (questionIds.length > 0) {
+  const { data, error: imagesError } = await supabase
+    .from('da_question_images')
+    .select('id, question_id, storage_path, original_name, mime_type, size_bytes')
+    .in('question_id', questionIds)
+    .order('created_at', { ascending: true })
+
+  if (imagesError) {
+    console.error('Bağımsız soru fotoğrafları yüklenemedi:', imagesError)
+  } else {
+    imageRows = data || []
+  }
+}
+
+const imagesByQuestion = new Map()
+
+imageRows.forEach((imageRow) => {
+  const current = imagesByQuestion.get(imageRow.question_id) || []
+
+  current.push({
+    id: imageRow.id,
+    name: imageRow.original_name,
+    url: getPublicImageUrl(imageRow.storage_path),
+    storagePath: imageRow.storage_path,
+    sizeBytes: Number(imageRow.size_bytes || 0),
+    correctOption: questionRows.find((question) => question.id === imageRow.question_id)?.correct_option || '',
+  })
+
+  imagesByQuestion.set(imageRow.question_id, current)
+})
+
+setStandaloneQuestions(
+  questionRows.map((row) => ({
+    ...mapQuestion(row),
+    images: imagesByQuestion.get(row.id) || [],
+  }))
+)
+      }
     } catch (error) {
       console.error('Denemeler yüklenirken hata:', error)
       setLoadError(error?.message || 'Denemeler yüklenirken beklenmeyen bir hata oluştu.')
       setExams([])
       setRepeatQuestions([])
+      setStandaloneQuestions([])
     } finally {
       setIsLoading(false)
     }
@@ -702,7 +759,55 @@ const handleThemeButtonPress = () => {
       setAdminSuccess(`“${result.exam.title}” kaydedildi. ${result.questions_saved || 0} soru ve görselleri eklendi. ${optimizedCount} PNG kayıpsız optimize edildi.`)
     }
   }
+   const handleAddStandaloneQuestions = async ({ questions = [], questionFiles = [] }) => {
+  if (!adminToken) {
+    throw new Error('Bağımsız soru eklemek için yönetici modu açık olmalı.')
+  }
 
+  if (!questions.length) {
+    throw new Error('En az bir soru eklemelisin.')
+  }
+
+  const result = await callAdminFunction(
+    'add_standalone_questions',
+    { questions },
+    adminToken
+  )
+
+  const questionRefs = new Map(
+    (result.question_refs || []).map((item) => [item.client_ref, item.id])
+  )
+
+  const uploadProblems = []
+  let uploadedCount = 0
+
+  for (const item of questionFiles) {
+    const questionId = questionRefs.get(item.clientRef)
+    if (!questionId) {
+      uploadProblems.push('Bir sorunun fotoğrafı soru kaydıyla eşleştirilemedi.')
+      continue
+    }
+
+    for (const file of item.files) {
+      try {
+        await uploadQuestionImage(questionId, file, adminToken)
+        uploadedCount += 1
+      } catch (error) {
+        uploadProblems.push(`${file.name}: ${error?.message || 'Yüklenemedi.'}`)
+      }
+    }
+  }
+
+  await loadExams()
+  setShowStandaloneQuestions(false)
+
+  if (uploadProblems.length) {
+    setAdminSuccess(`${result.questions_saved} bağımsız soru kaydedildi; bazı fotoğraflar yüklenemedi.`)
+    window.alert(uploadProblems.join('\n'))
+  } else {
+    setAdminSuccess(`${result.questions_saved} bağımsız soru kaydedildi. ${uploadedCount} fotoğraf yüklendi.`)
+  }
+}
   const handleAddQuestionImages = async (questionId, fileList) => {
     const files = Array.from(fileList || [])
     if (!files.length) return
@@ -742,6 +847,35 @@ const handleThemeButtonPress = () => {
       window.alert(error?.message || 'Fotoğraf silinemedi.')
     }
   }
+  const handleDeleteStandaloneQuestion = async (question) => {
+  if (!adminToken || !question?.id) return
+
+  const confirmed = window.confirm(
+    `"${question.topic}" sorusunu ve ona ait bütün fotoğrafları kalıcı olarak silmek istiyor musun? Bu işlem geri alınamaz.`
+  )
+
+  if (!confirmed) return
+
+  setStandaloneDeletingId(question.id)
+
+  try {
+    const result = await callAdminFunction(
+      'delete_standalone_question',
+      { question_id: question.id },
+      adminToken
+    )
+
+    await loadExams()
+
+    setAdminSuccess(
+      `Bağımsız soru ve ${result.deleted_images || 0} fotoğrafı silindi.`
+    )
+  } catch (error) {
+    window.alert(error?.message || 'Soru silinemedi.')
+  } finally {
+    setStandaloneDeletingId('')
+  }
+}
 
   const handleDeleteAllExamImages = async () => {
     if (!adminToken || !selectedExam) return
@@ -1011,19 +1145,187 @@ const handleThemeButtonPress = () => {
               </div>
               <div className="repeat-list-panel">
                 {repeatError ? (
-                  <div className="empty-state" role="alert">Tekrar listesi yüklenemedi: {repeatError}</div>
-                ) : repeatQuestions.length ? repeatQuestions.map((item) => (
-                  <div className="repeat-row" key={item.id}>
-                    <span className="repeat-dot">↻</span>
-                    <div className="repeat-info">
-                      <strong>{item.exam.subject} · {item.topic}</strong>
-                      <span>{item.exam.name} · Soru {item.number ?? '—'}</span>
-                    </div>
-                    <span className={`status-tag ${item.status === 'Yanlış' ? 'wrong-tag' : ''}`}>{item.status}</span>
-                    <button className="open-exam-link" onClick={() => openExam(item.exam)}>Denemeyi aç <span>→</span></button>
-                  </div>
-                )) : <div className="empty-state">Henüz tekrar için işaretlenmiş soru bulunmuyor.</div>}
+  <div className="empty-state" role="alert">
+    Tekrar listesi yüklenemedi: {repeatError}
+  </div>
+) : repeatQuestions.length > 0 ||
+  standaloneQuestions.some((item) => item.needsReview) ? (
+  <>
+    {repeatQuestions.map((item) => (
+      <div className="repeat-row" key={item.id}>
+        <span className="repeat-dot">↻</span>
+        <div className="repeat-info">
+          <strong>{item.exam.subject} · {item.topic}</strong>
+          <span>{item.exam.name} · Soru {item.number ?? '—'}</span>
+        </div>
+        <span className={`status-tag ${item.status === 'Yanlış' ? 'wrong-tag' : ''}`}>
+          {item.status}
+        </span>
+        <button className="open-exam-link" onClick={() => openExam(item.exam)}>
+          Denemeyi aç <span>→</span>
+        </button>
+      </div>
+    ))}
+
+    {standaloneQuestions
+      .filter((item) => item.needsReview)
+      .map((item) => (
+        <div className="repeat-row" key={`standalone-repeat-${item.id}`}>
+          <span className="repeat-dot">↻</span>
+
+          <div className="repeat-info">
+            {item.images?.length > 0 ? (
+              <button
+                type="button"
+                className="standalone-question-title"
+                onClick={() => setStandaloneAnnotatingImage(item.images[0])}
+                title="Fotoğrafı ve çizim alanını aç"
+              >
+                {item.topic}
+              </button>
+            ) : (
+              <strong>{item.topic}</strong>
+            )}
+            <span>Bağımsız soru · Soru {item.number ?? '—'}</span>
+            {item.note && <span>{item.note}</span>}
+          </div>
+
+          <span className="status-tag">Bağımsız soru</span>
+
+          <button
+            className="open-exam-link"
+            disabled={reviewUpdatingId === item.id}
+            onClick={() => handleToggleQuestionReview(item)}
+          >
+            {reviewUpdatingId === item.id ? 'Kaydediliyor...' : 'Tekrardan çıkar'}
+          </button>
+
+          {adminToken && (
+            <button
+              type="button"
+              className="exam-danger-button"
+              disabled={standaloneDeletingId === item.id}
+              onClick={() => handleDeleteStandaloneQuestion(item)}
+            >
+              {standaloneDeletingId === item.id ? 'Siliniyor...' : 'Soruyu sil'}
+            </button>
+          )}
+        </div>
+      ))}
+  </>
+) : (
+  <div className="empty-state">
+    Henüz tekrar için işaretlenmiş soru bulunmuyor.
+  </div>
+)}
               </div>
+
+              <div className="subpage-heading">
+                <div>
+                  <span className="section-kicker">BAĞIMSIZ SORULAR</span>
+                  <h2>Soru arşivi</h2>
+                </div>
+                <span className="result-count">
+                  {standaloneQuestions.filter((item) => !item.needsReview).length} soru
+                </span>
+              </div>
+
+              <div className="repeat-list-panel">
+                {standaloneQuestions.some((item) => !item.needsReview) ? (
+                  standaloneQuestions
+  .filter((item) => !item.needsReview)
+  .map((item) => (
+                    <div className="repeat-row" key={`standalone-${item.id}`}>
+                      <span className="repeat-dot">✎</span>
+
+                      <div className="repeat-info">
+                        {item.images?.length > 0 ? (
+  <button
+    type="button"
+    className="standalone-question-title"
+    onClick={() => setStandaloneAnnotatingImage(item.images[0])}
+    title="Fotoğrafı ve çizim alanını aç"
+  >
+    {item.topic}
+  </button>
+) : (
+  <strong>{item.topic}</strong>
+)}
+                        <span>
+                          Bağımsız soru · Soru {item.number ?? '—'}
+                        </span>
+
+                        {item.correctOption && (
+                          <span>Doğru cevap: {item.correctOption}</span>
+                        )}
+
+                        {item.note && <span>{item.note}</span>}
+                        {item.images?.length > 0 && (
+  <div className="question-image-row">
+    {item.images.map((image) => (
+      <div className="question-image-item" key={image.id}>
+        <button
+          type="button"
+          onClick={() => setStandaloneAnnotatingImage(image)}
+          title="Tam ekran çalışma alanında aç"
+          style={{
+            display: 'block',
+            maxWidth: '100%',
+            padding: 0,
+            border: 0,
+            background: 'transparent',
+            cursor: 'crosshair',
+          }}
+        >
+          <img
+            src={image.url}
+            alt={image.name || 'Bağımsız soru görseli'}
+          />
+        </button>
+      </div>
+    ))}
+  </div>
+)}
+                      </div>
+
+                      <span className="status-tag">
+                        {item.needsReview
+                          ? 'Tekrar listesinde'
+                          : 'Arşivde'}
+                      </span>
+
+                      {adminToken && (
+                        <button
+                          className="open-exam-link"
+                          disabled={reviewUpdatingId === item.id}
+                          onClick={() => handleToggleQuestionReview(item)}
+                        >
+                          {item.needsReview
+                            ? 'Tekrardan çıkar'
+                            : 'Tekrara ekle'}
+                        </button>
+                      )}
+                      {adminToken && (
+  <button
+    type="button"
+    className="exam-danger-button"
+    disabled={standaloneDeletingId === item.id}
+    onClick={() => handleDeleteStandaloneQuestion(item)}
+  >
+    {standaloneDeletingId === item.id
+      ? 'Siliniyor...'
+      : 'Soruyu tamamen sil'}
+  </button>
+)}
+                    </div>
+                  ))
+                ) : (
+                  <div className="empty-state">
+                    Henüz bağımsız soru eklenmemiş.
+                  </div>
+                )}
+              </div>
+
             </section>
           )}
 
@@ -1097,7 +1399,12 @@ const handleThemeButtonPress = () => {
           )}
         </main>
       </div>
-
+      {standaloneAnnotatingImage && (
+  <TemporaryImageAnnotator
+    image={standaloneAnnotatingImage}
+    onClose={() => setStandaloneAnnotatingImage(null)}
+  />
+)}
       {showAdminLogin && (
         <AdminLoginModal
           onClose={() => setShowAdminLogin(false)}
@@ -1106,11 +1413,22 @@ const handleThemeButtonPress = () => {
       )}
 
       {showCreateExam && adminToken && (
-        <CreateExamModal
-          onClose={() => setShowCreateExam(false)}
-          onSave={handleCreateExam}
-        />
-      )}
+  <CreateExamModal
+    onClose={() => setShowCreateExam(false)}
+    onSave={handleCreateExam}
+    onOpenStandalone={() => {
+      setShowCreateExam(false)
+      setShowStandaloneQuestions(true)
+    }}
+  />
+)}
+
+{showStandaloneQuestions && adminToken && (
+  <StandaloneQuestionsModal
+    onClose={() => setShowStandaloneQuestions(false)}
+    onSave={handleAddStandaloneQuestions}
+  />
+)}
 
       {showAddQuestion && adminToken && selectedExam && (
         <AddQuestionModal
@@ -3536,6 +3854,309 @@ function AddQuestionModal({ exam, onClose, onSave }) {
   )
 }
 
+function StandaloneQuestionsModal({ onClose, onSave }) {
+  const createBlankQuestion = () => ({
+    rowId: createRowId(),
+    number: '',
+    topic: '',
+    note: '',
+    correctOption: '',
+    needsReview: true,
+    files: [],
+  })
+
+  const [questions, setQuestions] = useState([createBlankQuestion()])
+  const [error, setError] = useState('')
+  const [busy, setBusy] = useState(false)
+
+  const updateQuestion = (rowId, field, value) => {
+    setQuestions((current) =>
+      current.map((question) =>
+        question.rowId === rowId
+          ? { ...question, [field]: value }
+          : question
+      )
+    )
+  }
+
+  const addFiles = (rowId, fileList) => {
+    const incoming = Array.from(fileList || [])
+    if (!incoming.length) return
+
+    const invalid = incoming.find(
+      (file) => !ACCEPTED_IMAGE_TYPES.has(file.type)
+    )
+
+    if (invalid) {
+      setError(`${invalid.name}: Yalnızca JPG, PNG ve WebP dosyaları destekleniyor.`)
+      return
+    }
+
+    setError('')
+    setQuestions((current) =>
+      current.map((question) =>
+        question.rowId === rowId
+          ? { ...question, files: [...question.files, ...incoming] }
+          : question
+      )
+    )
+  }
+
+  const submit = async (event) => {
+    event.preventDefault()
+    setError('')
+
+    const filledQuestions = questions.filter(
+      (question) =>
+        question.number ||
+        question.topic.trim() ||
+        question.note.trim() ||
+        question.correctOption ||
+        question.files.length
+    )
+
+    if (!filledQuestions.length) {
+      setError('En az bir soru bilgisi veya fotoğraf eklemelisin.')
+      return
+    }
+
+    for (const question of filledQuestions) {
+      if (
+        question.number &&
+        (!Number.isSafeInteger(Number(question.number)) ||
+          Number(question.number) < 1)
+      ) {
+        setError('Soru numarası 1 veya daha büyük bir tam sayı olmalı.')
+        return
+      }
+    }
+
+    const questionPayload = filledQuestions.map((question) => ({
+      client_ref: question.rowId,
+      question_number: question.number ? Number(question.number) : null,
+      topic_name: question.topic.trim(),
+      note: question.note.trim(),
+      correct_option: question.correctOption || null,
+      needs_review: question.needsReview,
+    }))
+
+    const questionFiles = filledQuestions
+      .filter((question) => question.files.length)
+      .map((question) => ({
+        clientRef: question.rowId,
+        files: question.files,
+      }))
+
+    setBusy(true)
+
+    try {
+      await onSave({
+        questions: questionPayload,
+        questionFiles,
+      })
+    } catch (saveError) {
+      setError(saveError?.message || 'Sorular kaydedilemedi.')
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  return (
+    <div
+      className="modal-backdrop"
+      role="presentation"
+      onMouseDown={(event) => {
+        if (event.target === event.currentTarget && !busy) onClose()
+      }}
+    >
+      <section
+        className="modal-panel create-exam-panel"
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="standalone-questions-title"
+      >
+        <div className="modal-heading">
+          <div>
+            <span className="section-kicker">YÖNETİCİ İŞLEMİ</span>
+            <h2 id="standalone-questions-title">Sadece soru ekle</h2>
+          </div>
+          <button
+            className="modal-close-button"
+            type="button"
+            onClick={onClose}
+            disabled={busy}
+            aria-label="Kapat"
+          >
+            ×
+          </button>
+        </div>
+
+        <form onSubmit={submit} className="admin-form">
+          {questions.map((question, index) => (
+            <section className="form-section" key={question.rowId}>
+              <div className="form-section-heading">
+                <h3>Soru {index + 1}</h3>
+                {questions.length > 1 && (
+                  <button
+                    className="remove-row-button"
+                    type="button"
+                    onClick={() =>
+                      setQuestions((current) =>
+                        current.filter((item) => item.rowId !== question.rowId)
+                      )
+                    }
+                    disabled={busy}
+                    aria-label="Soruyu kaldır"
+                  >
+                    ×
+                  </button>
+                )}
+              </div>
+
+              <div className="form-grid two-columns">
+                <label className="form-field">
+                  <span>Soru numarası</span>
+                  <input
+                    type="number"
+                    min="1"
+                    step="1"
+                    value={question.number}
+                    onChange={(event) =>
+                      updateQuestion(question.rowId, 'number', event.target.value)
+                    }
+                    placeholder="Örn. 12"
+                  />
+                </label>
+
+                <label className="form-field">
+                  <span>Konu</span>
+                  <input
+                    type="text"
+                    maxLength={120}
+                    value={question.topic}
+                    onChange={(event) =>
+                      updateQuestion(question.rowId, 'topic', event.target.value)
+                    }
+                    placeholder="Örn. Fonksiyonlar"
+                  />
+                </label>
+              </div>
+
+              <label className="form-field">
+                <span>Doğru şık</span>
+                <select
+                  value={question.correctOption}
+                  onChange={(event) =>
+                    updateQuestion(question.rowId, 'correctOption', event.target.value)
+                  }
+                >
+                  <option value="">Henüz seçilmedi</option>
+                  <option value="A">A şıkkı</option>
+                  <option value="B">B şıkkı</option>
+                  <option value="C">C şıkkı</option>
+                  <option value="D">D şıkkı</option>
+                  <option value="E">E şıkkı</option>
+                </select>
+              </label>
+
+              <label className="form-field">
+                <span>Kendi notum</span>
+                <textarea
+                  rows="2"
+                  maxLength={2000}
+                  value={question.note}
+                  onChange={(event) =>
+                    updateQuestion(question.rowId, 'note', event.target.value)
+                  }
+                  placeholder="Soruyla ilgili açıklaman..."
+                />
+              </label>
+
+              <div className="question-file-picker">
+                <strong>Soru fotoğrafları</strong>
+                <ImageFilePicker
+                  label="+ Bilgisayardan fotoğraf seç"
+                  onFiles={(files) => addFiles(question.rowId, files)}
+                />
+                <small>{question.files.length} fotoğraf seçildi.</small>
+
+                {question.files.length > 0 && (
+                  <ul className="selected-file-list">
+                    {question.files.map((file, fileIndex) => (
+                      <li key={`${file.name}-${fileIndex}`}>
+                        <span>
+                          {file.name} · {(file.size / 1024).toFixed(0)} KB
+                        </span>
+                        <button
+                          type="button"
+                          className="remove-row-button"
+                          onClick={() =>
+                            updateQuestion(
+                              question.rowId,
+                              'files',
+                              question.files.filter((_, i) => i !== fileIndex)
+                            )
+                          }
+                          disabled={busy}
+                          aria-label="Fotoğrafı kaldır"
+                        >
+                          ×
+                        </button>
+                      </li>
+                    ))}
+                  </ul>
+                )}
+              </div>
+
+              <label className="form-checkbox">
+                <input
+                  type="checkbox"
+                  checked={question.needsReview}
+                  onChange={(event) =>
+                    updateQuestion(
+                      question.rowId,
+                      'needsReview',
+                      event.target.checked
+                    )
+                  }
+                />
+                <span>Tekrar çöz listesine ekle</span>
+              </label>
+            </section>
+          ))}
+
+          <button
+            className="form-secondary-button"
+            type="button"
+            onClick={() =>
+              setQuestions((current) => [...current, createBlankQuestion()])
+            }
+            disabled={busy}
+          >
+            + Başka soru ekle
+          </button>
+
+          {error && <div className="form-error" role="alert">{error}</div>}
+
+          <div className="modal-actions">
+            <button
+              className="form-secondary-button"
+              type="button"
+              onClick={onClose}
+              disabled={busy}
+            >
+              Vazgeç
+            </button>
+            <button className="form-primary-button" type="submit" disabled={busy}>
+              {busy ? 'Kaydediliyor…' : 'Soruları kaydet'}
+            </button>
+          </div>
+        </form>
+      </section>
+    </div>
+  )
+}
+
 function EditExamModal({ exam, onClose, onSave }) {
   const [form, setForm] = useState({
     subject: exam.subject,
@@ -3687,7 +4308,7 @@ function EditExamModal({ exam, onClose, onSave }) {
   )
 }
 
-function CreateExamModal({ onClose, onSave }) {
+function CreateExamModal({ onClose, onSave, onOpenStandalone }) {
   const [form, setForm] = useState({
     subject: subjects[0],
     title: '',
@@ -3802,6 +4423,21 @@ function CreateExamModal({ onClose, onSave }) {
           <button className="modal-close-button" type="button" onClick={onClose} disabled={busy} aria-label="Kapat">×</button>
         </div>
         <form onSubmit={submit} className="admin-form">
+        <section className="form-section">
+  <div className="form-section-heading">
+    <div>
+      <h3>Sadece soru ekle</h3>
+      <p>Deneme oluşturmadan bağımsız soru kaydet.</p>
+    </div>
+    <button
+      className="form-secondary-button compact-button"
+      type="button"
+      onClick={onOpenStandalone}
+    >
+      + Soru ekle
+    </button>
+  </div>
+</section>
           <div className="form-grid two-columns">
             <label className="form-field">
               <span>Ders</span>

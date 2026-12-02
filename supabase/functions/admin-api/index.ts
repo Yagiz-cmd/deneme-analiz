@@ -226,6 +226,10 @@ async function createExam(adminClient: AdminClient, body: Record<string, unknown
       const topicName = String(question.topic_name ?? '').trim()
       const errorType = String(question.error_type ?? '').trim()
       const note = String(question.note ?? '').trim()
+      const correctOption = String(question.correct_option ?? '').trim().toUpperCase()
+      if (correctOption && !['A', 'B', 'C', 'D', 'E'].includes(correctOption)) {
+        throw new Error('Doğru şık A, B, C, D veya E olmalı.')
+      }
       const clientRef = String(question.client_ref ?? '').trim()
       if (!clientRef || clientRef.length > 100) throw new Error('Soru eşleştirme anahtarı geçersiz.')
       if (topicName.length > 120 || errorType.length > 100 || note.length > 2000) {
@@ -239,7 +243,9 @@ async function createExam(adminClient: AdminClient, body: Record<string, unknown
         status,
         error_type: errorType,
         note,
+        correct_option: correctOption || null,
         needs_review: Boolean(question.needs_review),
+        
       })
     }
   } catch (error) {
@@ -421,6 +427,13 @@ async function addQuestion(adminClient: AdminClient, body: Record<string, unknow
   const topicName = String(question.topic_name ?? '').trim()
   const errorType = String(question.error_type ?? '').trim()
   const note = String(question.note ?? '').trim()
+  const correctOption = String(question.correct_option ?? '').trim().toUpperCase()
+  if (correctOption && !['A', 'B', 'C', 'D', 'E'].includes(correctOption)) {
+    return jsonResponse({
+      ok: false,
+      error: 'Doğru şık A, B, C, D veya E olmalı.',
+    }, 400)
+  }
   if (topicName.length > 120 || errorType.length > 100 || note.length > 2000) {
     return jsonResponse({ ok: false, error: 'Konu, hata nedeni veya not alanı izin verilen uzunluğu aşıyor.' }, 400)
   }
@@ -436,9 +449,10 @@ async function addQuestion(adminClient: AdminClient, body: Record<string, unknow
       status,
       error_type: errorType,
       note,
+      correct_option: correctOption || null,
       needs_review: Boolean(question.needs_review),
     })
-    .select('id, exam_id, question_number, topic_name, status, error_type, note, needs_review, created_at')
+    .select('id, exam_id, question_number, topic_name, status, error_type, note, correct_option, needs_review, created_at')
     .single()
 
   if (insertError || !inserted) {
@@ -446,6 +460,92 @@ async function addQuestion(adminClient: AdminClient, body: Record<string, unknow
     return jsonResponse({ ok: false, error: insertError?.message || 'Soru kaydı oluşturulamadı.' }, 500)
   }
   return jsonResponse({ ok: true, question: inserted })
+}
+async function addStandaloneQuestions(
+  adminClient: AdminClient,
+  body: Record<string, unknown>
+) {
+  const rawQuestions = Array.isArray(body.questions) ? body.questions : []
+
+  if (!rawQuestions.length || rawQuestions.length > 100) {
+    return jsonResponse({
+      ok: false,
+      error: 'Bir seferde 1 ile 100 arasında soru ekleyebilirsin.',
+    }, 400)
+  }
+
+  const questionRows: Array<Record<string, unknown>> = []
+  const clientRefs = new Set<string>()
+
+  try {
+    for (const rawQuestion of rawQuestions) {
+      const question = rawQuestion as Record<string, unknown>
+
+      const clientRef = String(question.client_ref ?? '').trim()
+      if (!clientRef || clientRef.length > 100 || clientRefs.has(clientRef)) {
+        throw new Error('Soru eşleştirme anahtarı geçersiz veya tekrarlanmış.')
+      }
+      clientRefs.add(clientRef)
+
+      const rawNumber = question.question_number
+      const questionNumber =
+        rawNumber === null || rawNumber === undefined || rawNumber === ''
+          ? null
+          : parseNonNegativeInteger(rawNumber, 'Soru numarası', 1000)
+
+      if (questionNumber === 0) {
+        throw new Error('Soru numarası 1 veya daha büyük olmalı.')
+      }
+
+      const topicName = String(question.topic_name ?? '').trim()
+      const note = String(question.note ?? '').trim()
+      const correctOption = String(question.correct_option ?? '').trim().toUpperCase()
+
+      if (correctOption && !['A', 'B', 'C', 'D', 'E'].includes(correctOption)) {
+        throw new Error('Doğru şık A, B, C, D veya E olmalı.')
+      }
+
+      if (topicName.length > 120 || note.length > 2000) {
+        throw new Error('Konu veya not alanı izin verilen uzunluğu aşıyor.')
+      }
+
+      questionRows.push({
+        exam_id: null,
+        client_ref: clientRef,
+        question_number: questionNumber,
+        topic_name: topicName,
+        status: 'wrong',
+        error_type: '',
+        note,
+        correct_option: correctOption || null,
+        needs_review: question.needs_review !== false,
+      })
+    }
+  } catch (error) {
+    return jsonResponse({
+      ok: false,
+      error: error instanceof Error ? error.message : 'Soru bilgileri geçersiz.',
+    }, 400)
+  }
+
+  const { data, error } = await adminClient
+    .from('da_questions')
+    .insert(questionRows)
+    .select('id, client_ref, question_number')
+
+  if (error || !data) {
+    console.error('Standalone question insert error:', error)
+    return jsonResponse({
+      ok: false,
+      error: error?.message || 'Bağımsız sorular kaydedilemedi.',
+    }, 500)
+  }
+
+  return jsonResponse({
+    ok: true,
+    questions_saved: data.length,
+    question_refs: data,
+  })
 }
 
 async function getQuestionForExam(adminClient: AdminClient, questionId: string) {
@@ -490,7 +590,7 @@ async function createImageUpload(adminClient: AdminClient, body: Record<string, 
   if (questionError || !question) return jsonResponse({ ok: false, error: 'Fotoğrafın bağlanacağı soru bulunamadı.' }, 404)
 
   const extension = mimeType === 'image/jpeg' ? 'jpg' : mimeType === 'image/png' ? 'png' : 'webp'
-  const storagePath = `${question.exam_id}/${questionId}/${crypto.randomUUID()}.${extension}`
+  const storagePath = `${question.exam_id ?? 'standalone'}/${questionId}/${crypto.randomUUID()}.${extension}`
   const { data: signedUpload, error: signError } = await adminClient.storage
     .from(IMAGE_BUCKET)
     .createSignedUploadUrl(storagePath, { upsert: false })
@@ -514,7 +614,7 @@ async function registerQuestionImage(adminClient: AdminClient, body: Record<stri
   }
   const { data: question, error: questionError } = await getQuestionForExam(adminClient, questionId)
   if (questionError || !question) return jsonResponse({ ok: false, error: 'Soru bulunamadı.' }, 404)
-  const prefix = `${question.exam_id}/${questionId}/`
+  const prefix = `${question.exam_id ?? 'standalone'}/${questionId}/`
   if (!storagePath.startsWith(prefix) || storagePath.includes('..')) {
     return jsonResponse({ ok: false, error: 'Fotoğraf yolu bu soruya ait değil.' }, 400)
   }
@@ -613,7 +713,7 @@ async function uploadQuestionImageDirect(
         : 'webp'
 
   const storagePath =
-    `${question.exam_id}/${questionId}/${crypto.randomUUID()}.${extension}`
+    `${question.exam_id ?? 'standalone'}/${questionId}/${crypto.randomUUID()}.${extension}`
 
   const imageBlob = new Blob([buffer], { type: mimeType })
 
@@ -652,7 +752,7 @@ async function cleanupImageUpload(adminClient: AdminClient, body: Record<string,
   if (!UUID_PATTERN.test(questionId)) return jsonResponse({ ok: false, error: 'Soru kimliği geçersiz.' }, 400)
   const { data: question, error } = await getQuestionForExam(adminClient, questionId)
   if (error || !question) return jsonResponse({ ok: false, error: 'Soru bulunamadı.' }, 404)
-  const prefix = `${question.exam_id}/${questionId}/`
+  const prefix = `${question.exam_id ?? 'standalone'}/${questionId}/`
   if (!storagePath.startsWith(prefix) || storagePath.includes('..')) {
     return jsonResponse({ ok: false, error: 'Dosya yolu geçersiz.' }, 400)
   }
@@ -673,7 +773,82 @@ async function deleteQuestionImage(adminClient: AdminClient, body: Record<string
   if (deleteError) return jsonResponse({ ok: false, error: `Dosya silindi ancak fotoğraf kaydı temizlenemedi: ${deleteError.message}` }, 500)
   return jsonResponse({ ok: true, deleted_images: 1 })
 }
+async function deleteStandaloneQuestion(
+  adminClient: AdminClient,
+  body: Record<string, unknown>
+) {
+  const questionId = String(body.question_id ?? '')
 
+  if (!UUID_PATTERN.test(questionId)) {
+    return jsonResponse({ ok: false, error: 'Soru kimliği geçersiz.' }, 400)
+  }
+
+  const { data: question, error: questionError } = await adminClient
+    .from('da_questions')
+    .select('id, exam_id')
+    .eq('id', questionId)
+    .maybeSingle()
+
+  if (questionError || !question) {
+    return jsonResponse({ ok: false, error: 'Soru bulunamadı.' }, 404)
+  }
+
+  if (question.exam_id !== null) {
+    return jsonResponse({
+      ok: false,
+      error: 'Bu işlem yalnızca bağımsız sorular için kullanılabilir.',
+    }, 400)
+  }
+
+  const { data: images, error: imagesError } = await adminClient
+    .from('da_question_images')
+    .select('id, storage_path')
+    .eq('question_id', questionId)
+
+  if (imagesError) {
+    return jsonResponse({ ok: false, error: imagesError.message }, 500)
+  }
+
+  if (images?.length) {
+    await removeStorageFiles(
+      adminClient,
+      images.map((image) => image.storage_path)
+    )
+
+    const { error: imageDeleteError } = await adminClient
+      .from('da_question_images')
+      .delete()
+      .eq('question_id', questionId)
+
+    if (imageDeleteError) {
+      return jsonResponse({
+        ok: false,
+        error: `Fotoğraflar temizlendi ancak fotoğraf kayıtları silinemedi: ${imageDeleteError.message}`,
+      }, 500)
+    }
+  }
+
+  const { data: deletedQuestion, error: deleteError } = await adminClient
+    .from('da_questions')
+    .delete()
+    .eq('id', questionId)
+    .is('exam_id', null)
+    .select('id')
+    .maybeSingle()
+
+  if (deleteError || !deletedQuestion) {
+    return jsonResponse({
+      ok: false,
+      error: deleteError?.message || 'Soru silinemedi.',
+    }, 500)
+  }
+
+  return jsonResponse({
+    ok: true,
+    deleted_question_id: questionId,
+    deleted_images: images?.length || 0,
+  })
+}
 async function deleteExamImages(adminClient: AdminClient, examId: string) {
   const { images } = await getExamImages(adminClient, examId)
   if (!images.length) return jsonResponse({ ok: true, deleted_images: 0 })
@@ -854,7 +1029,7 @@ const RESTORE_TABLES: Record<string, { table: string; conflict: string; columns:
   },
   questions: {
     table: 'da_questions', conflict: 'id',
-    columns: ['id', 'exam_id', 'question_number', 'topic_name', 'status', 'error_type', 'note', 'needs_review', 'created_at', 'updated_at'],
+    columns: ['id', 'exam_id', 'question_number', 'topic_name', 'status', 'error_type', 'note', 'correct_option', 'needs_review', 'created_at', 'updated_at'],
   },
   questionImages: {
     table: 'da_question_images', conflict: 'id',
@@ -1282,6 +1457,9 @@ Deno.serve(async (request: Request) => {
     if (action === 'update_exam') return await updateExam(adminClient, body)
     if (action === 'set_question_review') return await setQuestionReview(adminClient, body)
     if (action === 'add_question') return await addQuestion(adminClient, body)
+    if (action === 'add_standalone_questions') {
+  return await addStandaloneQuestions(adminClient, body)
+}
     if (action === 'upload_question_image_direct') {
   return await uploadQuestionImageDirect(adminClient, body)
 }  
@@ -1289,6 +1467,9 @@ Deno.serve(async (request: Request) => {
     if (action === 'register_question_image') return await registerQuestionImage(adminClient, body)
     if (action === 'cleanup_image_upload') return await cleanupImageUpload(adminClient, body)
     if (action === 'delete_question_image') return await deleteQuestionImage(adminClient, body)
+    if (action === 'delete_standalone_question') {
+  return await deleteStandaloneQuestion(adminClient, body)
+}
     if (action === 'delete_exam_images') {
       const examId = String(body.exam_id ?? '')
       if (!UUID_PATTERN.test(examId)) return jsonResponse({ ok: false, error: 'Deneme kimliği geçersiz.' }, 400)
