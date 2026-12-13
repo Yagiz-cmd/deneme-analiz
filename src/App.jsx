@@ -3688,31 +3688,83 @@ function AdminLoginModal({ onClose, onLogin }) {
   )
 }
 
+
 function ImageFilePicker({ label, onFiles }) {
   const inputRef = useRef(null)
+  const [reading, setReading] = useState(false)
+
+  const handleChange = async (event) => {
+    const input = event.currentTarget
+    const selectedFiles = Array.from(input.files || [])
+
+    if (!selectedFiles.length) return
+
+    setReading(true)
+
+    try {
+      const copiedFiles = []
+
+      for (const file of selectedFiles) {
+        const buffer = await new Promise((resolve, reject) => {
+          const reader = new FileReader()
+
+          reader.onload = () => resolve(reader.result)
+
+          reader.onerror = () => {
+            reject(reader.error || new Error('Fotoğraf okunamadı.'))
+          }
+
+          reader.onabort = () => {
+            reject(new Error('Fotoğraf okuma işlemi iptal edildi.'))
+          }
+
+          reader.readAsArrayBuffer(file)
+        })
+
+        const copiedFile = new File([buffer], file.name, {
+          type: file.type,
+          lastModified: file.lastModified,
+        })
+
+        copiedFiles.push(copiedFile)
+      }
+
+      onFiles(copiedFiles)
+    } catch (error) {
+      console.error('Fotoğraf belleğe kopyalanamadı:', error)
+
+      window.alert(
+        'Fotoğraf okunamadı. Lütfen fotoğrafın cihazda kayıtlı olduğundan emin olup tekrar dene.'
+      )
+    } finally {
+      input.value = ''
+      setReading(false)
+    }
+  }
+
   return (
     <>
       <button
         className="inline-image-upload image-picker-button"
         type="button"
+        disabled={reading}
         onClick={() => inputRef.current?.click()}
       >
-        {label}
+        {reading ? 'Fotoğraf hazırlanıyor...' : label}
       </button>
+
       <input
         ref={inputRef}
         className="visually-hidden-file-input"
         type="file"
         accept="image/jpeg,image/png,image/webp"
         multiple
-        onChange={(event) => {
-          onFiles(event.target.files)
-          event.target.value = ''
-        }}
+        onChange={handleChange}
       />
     </>
   )
 }
+
 
 function AddQuestionModal({ exam, onClose, onSave }) {
   const [number, setNumber] = useState('')
