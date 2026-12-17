@@ -87,3 +87,617 @@
   .monthly-summary-card strong { font-size:19px; }
   .monthly-modal { padding:17px; }
 }
+
+
+/* Aylık rapor: branş bazlı, kronolojik ve daha ferah görünüm */
+.monthly-report-content { gap: 24px; }
+
+.monthly-summary-grid { gap: 14px; }
+.monthly-summary-card {
+  min-height: 88px;
+  padding: 17px 19px;
+  border-radius: 16px;
+}
+.monthly-summary-card span { font-size: 11px; }
+.monthly-summary-card strong { font-size: 25px; }
+
+.monthly-timeline-section { display: grid; gap: 15px; min-width: 0; }
+.monthly-timeline-intro { align-items: center; margin: 0; }
+.monthly-timeline-intro h2 {
+  margin: 5px 0 4px;
+  color: var(--text);
+  font: 850 21px Manrope, sans-serif;
+  letter-spacing: -.45px;
+}
+.monthly-timeline-intro p {
+  margin: 0;
+  color: var(--muted);
+  font-size: 11px;
+  line-height: 1.6;
+}
+.monthly-timeline-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 15px;
+}
+.monthly-timeline-card {
+  min-width: 0;
+  padding: 17px;
+  border: 1px solid var(--border-soft);
+  border-radius: 17px;
+  background: var(--surface);
+  box-shadow: var(--shadow);
+}
+.monthly-timeline-card-heading {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+  padding-bottom: 13px;
+  border-bottom: 1px solid var(--border-soft);
+}
+.monthly-timeline-card-heading > div { display: grid; gap: 4px; }
+.monthly-timeline-card-heading h3 {
+  margin: 0;
+  color: var(--text);
+  font: 800 14px Manrope, sans-serif;
+}
+.monthly-timeline-card-heading > div span {
+  color: var(--muted);
+  font-size: 10px;
+}
+.monthly-timeline-card-heading > small {
+  max-width: 55%;
+  color: var(--muted-2);
+  font-size: 9px;
+  line-height: 1.5;
+  text-align: right;
+}
+.monthly-timeline-list {
+  position: relative;
+  display: grid;
+  gap: 10px;
+  margin: 0;
+  padding: 13px 0 0 15px;
+  list-style: none;
+}
+.monthly-timeline-list::before {
+  position: absolute;
+  top: 20px;
+  bottom: 18px;
+  left: 4px;
+  width: 2px;
+  border-radius: 4px;
+  background: var(--border);
+  content: '';
+}
+.monthly-timeline-item {
+  position: relative;
+  min-width: 0;
+  display: grid;
+  gap: 8px;
+  padding: 12px 13px;
+  border: 1px solid var(--border-soft);
+  border-radius: 12px;
+  background: var(--surface-2);
+}
+.monthly-timeline-item::before {
+  position: absolute;
+  top: 17px;
+  left: -16px;
+  width: 9px;
+  height: 9px;
+  border: 2px solid var(--surface);
+  border-radius: 50%;
+  background: var(--accent);
+  box-shadow: 0 0 0 1px var(--accent);
+  content: '';
+}
+.monthly-timeline-date-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.monthly-timeline-date-row time {
+  color: var(--muted);
+  font-size: 9px;
+  font-weight: 700;
+}
+.monthly-timeline-date-row span {
+  padding: 4px 7px;
+  border: 1px solid var(--border);
+  border-radius: 20px;
+  color: var(--accent);
+  font-size: 8px;
+  font-weight: 800;
+  white-space: nowrap;
+}
+.monthly-timeline-exam-name {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 0;
+  border: 0;
+  color: var(--text);
+  background: transparent;
+  font: 750 12px 'DM Sans', sans-serif;
+  text-align: left;
+  cursor: pointer;
+}
+.monthly-timeline-exam-name:hover { color: var(--accent); }
+.monthly-timeline-exam-name span {
+  flex: 0 0 auto;
+  color: var(--accent);
+  font-size: 13px;
+}
+.monthly-timeline-result {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+  color: var(--muted);
+  font-size: 9px;
+}
+.monthly-timeline-result strong {
+  margin-right: 2px;
+  color: var(--accent);
+  font-size: 11px;
+  font-weight: 850;
+}
+.monthly-timeline-result span b { color: var(--text); }
+.monthly-timeline-result span:nth-of-type(2) b { color: #e07880; }
+.monthly-timeline-result span:nth-of-type(3) b { color: #d6a04c; }
+
+.monthly-difficulty-section { display: grid; gap: 13px; }
+.monthly-difficulty-section .monthly-section-heading { margin: 0; }
+.monthly-difficulty-section .monthly-section-heading h2 {
+  font-size: 20px;
+}
+.monthly-subject-topic-grid { gap: 14px; }
+.monthly-subject-topic-card {
+  padding: 16px;
+  border-radius: 15px;
+}
+.monthly-subject-topic-heading h3 { font-size: 12px; }
+.monthly-topic-item { padding: 9px 2px; }
+.monthly-topic-title { font-size: 10px; }
+
+@media (max-width: 760px) {
+  .monthly-timeline-grid { grid-template-columns: 1fr; }
+  .monthly-timeline-intro { align-items: flex-start; }
+}
+
+@media (max-width: 480px) {
+  .monthly-timeline-card { padding: 13px; }
+  .monthly-timeline-card-heading { flex-direction: column; }
+  .monthly-timeline-card-heading > small {
+    max-width: 100%;
+    text-align: left;
+  }
+  .monthly-timeline-intro h2,
+  .monthly-difficulty-section .monthly-section-heading h2 { font-size: 17px; }
+}
+
+/* Daha sade aylık rapor: yalnızca denemesi olan branşlar ve tablo görünümü */
+.monthly-report-content {
+  gap: 22px;
+}
+
+.monthly-summary-grid {
+  gap: 13px;
+}
+
+.monthly-summary-card {
+  min-height: 82px;
+  padding: 15px 17px;
+  border-radius: 15px;
+}
+
+.monthly-branch-section,
+.monthly-difficulty-section {
+  display: grid;
+  gap: 13px;
+  min-width: 0;
+}
+
+.monthly-branch-section-heading {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.monthly-branch-section-heading h2 {
+  margin: 4px 0 0;
+  color: var(--text);
+  font: 850 19px Manrope, sans-serif;
+  letter-spacing: -.35px;
+}
+
+.monthly-branch-total {
+  padding: 7px 10px;
+  border: 1px solid var(--border);
+  border-radius: 9px;
+  color: var(--accent);
+  background: var(--surface-2);
+  font-size: 9px;
+  font-weight: 800;
+  white-space: nowrap;
+}
+
+.monthly-branch-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 14px;
+}
+
+.monthly-branch-card,
+.monthly-topic-table-card {
+  min-width: 0;
+  overflow: hidden;
+  border: 1px solid var(--border-soft);
+  border-radius: 15px;
+  background: var(--surface);
+  box-shadow: var(--shadow);
+}
+
+.monthly-branch-card-heading {
+  min-height: 49px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 12px 15px;
+  border-bottom: 1px solid var(--border-soft);
+}
+
+.monthly-branch-card-heading h3 {
+  margin: 0;
+  color: var(--text);
+  font: 800 12px Manrope, sans-serif;
+}
+
+.monthly-branch-card-heading span {
+  flex: 0 0 auto;
+  padding: 4px 7px;
+  border: 1px solid var(--border);
+  border-radius: 20px;
+  color: var(--accent);
+  font-size: 8px;
+  font-weight: 800;
+}
+
+.monthly-branch-table,
+.monthly-topic-table {
+  min-width: 570px;
+}
+
+.monthly-branch-table th,
+.monthly-branch-table td,
+.monthly-topic-table th,
+.monthly-topic-table td {
+  padding: 10px 8px;
+  font-size: 9px;
+}
+
+.monthly-branch-table th:first-child,
+.monthly-branch-table td:first-child {
+  width: 34px;
+  text-align: center;
+}
+
+.monthly-branch-table th:nth-child(2),
+.monthly-branch-table td:nth-child(2),
+.monthly-branch-table th:nth-child(3),
+.monthly-branch-table td:nth-child(3) {
+  text-align: left;
+}
+
+.monthly-branch-table th:nth-child(3),
+.monthly-branch-table td:nth-child(3) {
+  min-width: 130px;
+  white-space: normal;
+}
+
+.monthly-order-number {
+  width: 22px;
+  height: 22px;
+  display: inline-grid;
+  place-items: center;
+  border: 1px solid var(--border);
+  border-radius: 7px;
+  color: var(--muted);
+  background: var(--surface-2);
+  font-size: 8px;
+  font-weight: 800;
+}
+
+.monthly-net-value {
+  color: var(--accent);
+  font-weight: 850;
+}
+
+.monthly-exam-open {
+  max-width: 100%;
+  font-size: 9px;
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+}
+
+.monthly-topic-table-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 14px;
+}
+
+.monthly-topic-table {
+  min-width: 390px;
+}
+
+.monthly-topic-table th:first-child,
+.monthly-topic-table td:first-child {
+  min-width: 145px;
+  text-align: left;
+  white-space: normal;
+}
+
+.monthly-topic-table td:last-child strong {
+  color: var(--accent);
+}
+
+.monthly-difficulty-section .monthly-branch-section-heading {
+  margin-bottom: 1px;
+}
+
+.monthly-report-content .monthly-empty-archive {
+  padding: 23px;
+  border-radius: 13px;
+  font-size: 10px;
+}
+
+@media (max-width: 900px) {
+  .monthly-branch-grid,
+  .monthly-topic-table-grid {
+    grid-template-columns: 1fr;
+  }
+}
+
+@media (max-width: 620px) {
+  .monthly-report-content {
+    gap: 17px;
+  }
+
+  .monthly-summary-grid {
+    gap: 8px;
+  }
+
+  .monthly-summary-card {
+    min-height: 65px;
+    padding: 10px 11px;
+  }
+
+  .monthly-branch-section-heading h2 {
+    font-size: 17px;
+  }
+
+  .monthly-branch-card-heading {
+    padding: 11px 12px;
+  }
+
+  .monthly-table-scroll {
+    overscroll-behavior-x: contain;
+  }
+}
+/* Daha sade aylık rapor: yalnızca denemesi olan branşlar ve tablo görünümü */
+.monthly-report-content {
+  gap: 22px;
+}
+
+.monthly-summary-grid {
+  gap: 13px;
+}
+
+.monthly-summary-card {
+  min-height: 82px;
+  padding: 15px 17px;
+  border-radius: 15px;
+}
+
+.monthly-branch-section,
+.monthly-difficulty-section {
+  display: grid;
+  gap: 13px;
+  min-width: 0;
+}
+
+.monthly-branch-section-heading {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.monthly-branch-section-heading h2 {
+  margin: 4px 0 0;
+  color: var(--text);
+  font: 850 19px Manrope, sans-serif;
+  letter-spacing: -.35px;
+}
+
+.monthly-branch-total {
+  padding: 7px 10px;
+  border: 1px solid var(--border);
+  border-radius: 9px;
+  color: var(--accent);
+  background: var(--surface-2);
+  font-size: 9px;
+  font-weight: 800;
+  white-space: nowrap;
+}
+
+.monthly-branch-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 14px;
+}
+
+.monthly-branch-card,
+.monthly-topic-table-card {
+  min-width: 0;
+  overflow: hidden;
+  border: 1px solid var(--border-soft);
+  border-radius: 15px;
+  background: var(--surface);
+  box-shadow: var(--shadow);
+}
+
+.monthly-branch-card-heading {
+  min-height: 49px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 12px 15px;
+  border-bottom: 1px solid var(--border-soft);
+}
+
+.monthly-branch-card-heading h3 {
+  margin: 0;
+  color: var(--text);
+  font: 800 12px Manrope, sans-serif;
+}
+
+.monthly-branch-card-heading span {
+  flex: 0 0 auto;
+  padding: 4px 7px;
+  border: 1px solid var(--border);
+  border-radius: 20px;
+  color: var(--accent);
+  font-size: 8px;
+  font-weight: 800;
+}
+
+.monthly-branch-table,
+.monthly-topic-table {
+  min-width: 570px;
+}
+
+.monthly-branch-table th,
+.monthly-branch-table td,
+.monthly-topic-table th,
+.monthly-topic-table td {
+  padding: 10px 8px;
+  font-size: 9px;
+}
+
+.monthly-branch-table th:first-child,
+.monthly-branch-table td:first-child {
+  width: 34px;
+  text-align: center;
+}
+
+.monthly-branch-table th:nth-child(2),
+.monthly-branch-table td:nth-child(2),
+.monthly-branch-table th:nth-child(3),
+.monthly-branch-table td:nth-child(3) {
+  text-align: left;
+}
+
+.monthly-branch-table th:nth-child(3),
+.monthly-branch-table td:nth-child(3) {
+  min-width: 130px;
+  white-space: normal;
+}
+
+.monthly-order-number {
+  width: 22px;
+  height: 22px;
+  display: inline-grid;
+  place-items: center;
+  border: 1px solid var(--border);
+  border-radius: 7px;
+  color: var(--muted);
+  background: var(--surface-2);
+  font-size: 8px;
+  font-weight: 800;
+}
+
+.monthly-net-value {
+  color: var(--accent);
+  font-weight: 850;
+}
+
+.monthly-exam-open {
+  max-width: 100%;
+  font-size: 9px;
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+}
+
+.monthly-topic-table-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 14px;
+}
+
+.monthly-topic-table {
+  min-width: 390px;
+}
+
+.monthly-topic-table th:first-child,
+.monthly-topic-table td:first-child {
+  min-width: 145px;
+  text-align: left;
+  white-space: normal;
+}
+
+.monthly-topic-table td:last-child strong {
+  color: var(--accent);
+}
+
+.monthly-difficulty-section .monthly-branch-section-heading {
+  margin-bottom: 1px;
+}
+
+.monthly-report-content .monthly-empty-archive {
+  padding: 23px;
+  border-radius: 13px;
+  font-size: 10px;
+}
+
+@media (max-width: 900px) {
+  .monthly-branch-grid,
+  .monthly-topic-table-grid {
+    grid-template-columns: 1fr;
+  }
+}
+
+@media (max-width: 620px) {
+  .monthly-report-content {
+    gap: 17px;
+  }
+
+  .monthly-summary-grid {
+    gap: 8px;
+  }
+
+  .monthly-summary-card {
+    min-height: 65px;
+    padding: 10px 11px;
+  }
+
+  .monthly-branch-section-heading h2 {
+    font-size: 17px;
+  }
+
+  .monthly-branch-card-heading {
+    padding: 11px 12px;
+  }
+
+  .monthly-table-scroll {
+    overscroll-behavior-x: contain;
+  }
+}

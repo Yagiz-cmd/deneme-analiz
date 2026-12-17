@@ -45,6 +45,20 @@ function formattedDate(dateKey) {
 
 function buildDocumentXml(report) {
   const body = []
+  const subjectsWithExams = (report.subjects || [])
+    .map((subject) => ({
+      ...subject,
+      exams: (report.exams || [])
+        .filter((exam) => exam.subject === subject.subject)
+        .slice()
+        .sort((a, b) => (
+          String(a.date || '').localeCompare(String(b.date || '')) ||
+          String(a.createdAt || '').localeCompare(String(b.createdAt || ''))
+        )),
+    }))
+    .filter((subject) => subject.exams.length > 0)
+  const subjectsWithTopics = subjectsWithExams
+    .filter((subject) => Array.isArray(subject.topics) && subject.topics.length > 0)
   body.push(paragraph('DENEME ANALİZİ', { size: 15, bold: true, color: '55708F', after: 70 }))
   body.push(paragraph(`${report.monthLabel} Aylık Raporu`, { size: 34, bold: true, color: '17365D', after: 90 }))
   body.push(paragraph(`Oluşturulma tarihi: ${new Intl.DateTimeFormat('tr-TR', { dateStyle: 'long' }).format(new Date(report.generatedAt || Date.now()))}`, { size: 18, color: '66758A', after: 260 }))
@@ -55,12 +69,10 @@ function buildDocumentXml(report) {
     [[report.summary.examCount, report.summary.correct, report.summary.wrong, report.summary.blank].map(String)],
     [0, 1, 2, 3],
   ))
-  body.push(paragraph('Net bilgisi yalnızca her denemenin kendi satırında gösterilir.', { size: 16, color: '66758A', before: 100, after: 220 }))
-
   body.push(paragraph('Ders bazında performans', { size: 25, bold: true, color: '17365D', before: 120, after: 100 }))
   body.push(makeTable(
     ['Ders', 'Deneme', 'Doğru', 'Yanlış', 'Boş'],
-    report.subjects.map((item) => [item.subject, item.examCount, item.correct, item.wrong, item.blank].map(String)),
+    subjectsWithExams.map((item) => [item.subject, item.exams.length, item.correct, item.wrong, item.blank].map(String)),
     [1, 2, 3, 4],
   ))
 
@@ -91,35 +103,32 @@ function buildDocumentXml(report) {
   body.push(paragraph(report.weeklyNote, { size: 15, color: '66758A', before: 90, after: 220 }))
 
   body.push(paragraph('Zorlanılan konular', { size: 25, bold: true, color: '17365D', before: 120, after: 110 }))
-  report.subjects.forEach((subject) => {
+  subjectsWithTopics.forEach((subject) => {
     body.push(paragraph(subject.subject, { size: 21, bold: true, color: '284B73', before: 140, after: 80 }))
-    if (!subject.examCount) {
-      body.push(paragraph('Bu ay bu branşta deneme kaydı yok.', { size: 17, color: '66758A', after: 100 }))
-    } else if (!subject.topics.length) {
-      body.push(paragraph('Konu bazlı yanlış veya boş kaydı bulunmuyor.', { size: 17, color: '66758A', after: 100 }))
-    } else {
-      body.push(makeTable(
-        ['Konu', 'Yanlış', 'Boş', 'Toplam'],
-        subject.topics.map((topic) => [topic.name, topic.wrong, topic.blank, topic.total].map(String)),
-        [1, 2, 3],
-      ))
-    }
+    body.push(makeTable(
+      ['Konu', 'Yanlış', 'Boş', 'Toplam'],
+      subject.topics.map((topic) => [topic.name, topic.wrong, topic.blank, topic.total].map(String)),
+      [1, 2, 3],
+    ))
   })
 
-  body.push(paragraph('Deneme kayıtları', { size: 25, bold: true, color: '17365D', before: 260, after: 100 }))
-  body.push(makeTable(
-    ['Tarih', 'Ders', 'Deneme adı', 'Net', 'Doğru', 'Yanlış', 'Boş'],
-    report.exams.map((exam) => [
-      formattedDate(exam.date),
-      exam.subject,
-      exam.name,
-      new Intl.NumberFormat('tr-TR', { minimumFractionDigits: 2, maximumFractionDigits: 2 }).format(exam.net),
-      String(exam.correct),
-      String(exam.wrong),
-      String(exam.blank),
-    ]),
-    [3, 4, 5, 6],
-  ))
+  body.push(paragraph('Branş bazında denemeler', { size: 25, bold: true, color: '17365D', before: 260, after: 100 }))
+  subjectsWithExams.forEach((subject) => {
+    body.push(paragraph(subject.subject, { size: 21, bold: true, color: '284B73', before: 140, after: 80 }))
+    body.push(makeTable(
+      ['Sıra', 'Tarih', 'Deneme adı', 'Net', 'Doğru', 'Yanlış', 'Boş'],
+      subject.exams.map((exam, index) => [
+        String(index + 1),
+        formattedDate(exam.date),
+        exam.name,
+        new Intl.NumberFormat('tr-TR', { minimumFractionDigits: 2, maximumFractionDigits: 2 }).format(exam.net),
+        String(exam.correct),
+        String(exam.wrong),
+        String(exam.blank),
+      ]),
+      [0, 3, 4, 5, 6],
+    ))
+  })
 
   body.push(paragraph('Rapor, Deneme Analiz uygulamasında kayıtlı verilerden oluşturulmuştur.', { size: 15, color: '8290A2', before: 260, after: 0 }))
 

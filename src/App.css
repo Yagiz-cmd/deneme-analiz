@@ -465,3 +465,1432 @@ table.stats-table {
 .standalone-question-title:hover {
   color: var(--accent);
 }
+
+
+/* Ferah ana yerleşim ve günlük satranç alanı */
+.app-layout {
+  width: min(1480px, calc(100% - 72px));
+  grid-template-columns: 220px minmax(0, 1fr);
+  gap: 34px;
+}
+
+.home-puzzle-card {
+  overflow: hidden;
+  margin: 0 0 20px;
+  border: 1px solid var(--border-soft);
+  border-radius: 18px;
+  background: linear-gradient(125deg, var(--surface), color-mix(in srgb, var(--accent-soft) 48%, var(--surface)));
+  box-shadow: var(--shadow);
+}
+
+.home-puzzle-summary {
+  display: flex;
+  align-items: center;
+  gap: 15px;
+  padding: 17px 20px;
+  cursor: pointer;
+  list-style: none;
+}
+
+.home-puzzle-summary::-webkit-details-marker { display: none; }
+.home-puzzle-summary::marker { content: ''; }
+
+.home-puzzle-icon {
+  width: 46px;
+  height: 46px;
+  display: grid;
+  place-items: center;
+  flex: 0 0 46px;
+  border: 1px solid var(--border);
+  border-radius: 14px;
+  color: var(--accent);
+  background: var(--surface-2);
+  font-size: 27px;
+}
+
+.home-puzzle-copy {
+  min-width: 0;
+  display: grid;
+  gap: 3px;
+}
+
+.home-puzzle-copy small {
+  color: var(--accent);
+  font-size: 9px;
+  font-weight: 850;
+  letter-spacing: 1.2px;
+}
+
+.home-puzzle-copy strong {
+  color: var(--text);
+  font: 800 15px Manrope, sans-serif;
+}
+
+.home-puzzle-copy > span {
+  color: var(--muted);
+  font-size: 10px;
+}
+
+.home-puzzle-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  flex: 0 0 auto;
+  margin-left: auto;
+  padding: 8px 11px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  color: var(--text);
+  background: var(--surface-2);
+  font-size: 10px;
+  font-weight: 750;
+}
+
+.home-puzzle-toggle b {
+  color: var(--accent);
+  font-size: 16px;
+  transition: transform .18s ease;
+}
+
+.home-puzzle-card[open] .home-puzzle-toggle b { transform: rotate(180deg); }
+
+.home-puzzle-content {
+  display: grid;
+  justify-items: center;
+  gap: 12px;
+  padding: 17px;
+  border-top: 1px solid var(--border-soft);
+}
+
+.home-puzzle-content iframe {
+  display: block;
+  width: min(100%, 480px);
+  height: 520px;
+  border: 0;
+  border-radius: 12px;
+  background: #121a27;
+}
+
+.home-puzzle-content > a {
+  color: var(--accent);
+  font-size: 10px;
+  font-weight: 750;
+  text-decoration: none;
+}
+
+.home-puzzle-content > a:hover { text-decoration: underline; }
+
+@media (max-width: 900px) {
+  .app-layout {
+    width: min(calc(100% - 36px), 860px);
+    grid-template-columns: 1fr;
+    gap: 13px;
+  }
+}
+
+@media (max-width: 620px) {
+  .app-layout {
+    width: calc(100% - 24px);
+    grid-template-columns: 1fr;
+    gap: 10px;
+  }
+
+  .home-puzzle-summary { gap: 10px; padding: 13px; }
+  .home-puzzle-icon { width: 39px; height: 39px; flex-basis: 39px; font-size: 23px; }
+  .home-puzzle-copy strong { font-size: 13px; }
+  .home-puzzle-copy > span { font-size: 9px; }
+  .home-puzzle-toggle { padding: 7px 8px; font-size: 9px; }
+  .home-puzzle-content { padding: 10px; }
+  .home-puzzle-content iframe { height: 490px; }
+}
+
+
+/* Bağımsız soru arşivi - konu grupları */
+.standalone-archive-panel {
+  display: grid;
+  gap: 14px;
+}
+
+.standalone-topic-groups {
+  display: grid;
+  gap: 14px;
+}
+
+.standalone-topic-group {
+  min-width: 0;
+  padding: 15px 17px;
+  border: 1px solid var(--border-soft);
+  border-radius: 14px;
+  background: var(--surface-2);
+}
+
+.standalone-topic-group-heading {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding-bottom: 11px;
+  border-bottom: 1px solid var(--border-soft);
+}
+
+.standalone-topic-group-heading > div {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.standalone-topic-group-heading h3 {
+  margin: 0;
+  color: var(--text);
+  font: 800 13px Manrope, sans-serif;
+}
+
+.standalone-topic-group-heading span {
+  padding: 4px 8px;
+  border: 1px solid var(--border);
+  border-radius: 20px;
+  color: var(--accent);
+  font-size: 9px;
+  font-weight: 750;
+}
+
+.standalone-topic-question-list {
+  display: grid;
+}
+
+.standalone-question-row {
+  flex-wrap: wrap;
+  gap: 10px;
+  padding: 12px 0;
+}
+
+.standalone-question-row .repeat-info {
+  min-width: 120px;
+}
+
+.standalone-question-title {
+  font-size: 11px;
+  font-weight: 800;
+}
+
+.standalone-question-title:disabled {
+  color: var(--muted);
+  cursor: default;
+}
+
+@media (max-width: 620px) {
+  .standalone-topic-group {
+    padding: 12px;
+  }
+
+  .standalone-question-row {
+    gap: 8px;
+  }
+
+  .standalone-question-row .repeat-info {
+    flex-basis: calc(100% - 45px);
+  }
+}
+
+
+.standalone-review-topic {
+  padding: 12px 15px;
+  margin-bottom: 12px;
+  border: 1px solid var(--border-soft);
+  border-radius: 12px;
+  background: var(--surface-2);
+}
+
+.standalone-review-heading {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 10px;
+  padding-bottom: 9px;
+  border-bottom: 1px solid var(--border-soft);
+}
+
+.standalone-review-heading strong {
+  color: var(--text);
+  font: 800 12px Manrope, sans-serif;
+}
+
+.standalone-review-heading span {
+  color: var(--accent);
+  font-size: 9px;
+  font-weight: 750;
+}
+
+/* Tam ekran tema zemini: mobil tarayıcıda altta beyaz alan kalmasını önler */
+html,
+body,
+#root {
+  width: 100%;
+  min-height: 100%;
+  margin: 0;
+}
+
+html,
+body {
+  min-height: 100vh;
+  min-height: 100dvh;
+}
+
+body {
+  overflow-x: hidden;
+}
+
+#root {
+  min-height: 100vh;
+  min-height: 100dvh;
+}
+
+.app-shell {
+  width: 100%;
+  min-height: 100vh;
+  min-height: 100svh;
+  min-height: 100dvh;
+}
+
+/* Sol menüde Lichess günlük puzzle tahtası */
+.sidebar-daily-puzzle {
+  display: grid;
+  gap: 9px;
+  width: 100%;
+  margin-top: 13px;
+  padding: 10px;
+  border: 1px solid var(--border-soft);
+  border-radius: 14px;
+  background: color-mix(in srgb, var(--surface-2) 65%, var(--surface));
+  box-shadow: var(--shadow);
+}
+
+.sidebar-puzzle-heading {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.sidebar-puzzle-heading > div {
+  display: grid;
+  gap: 3px;
+}
+
+.sidebar-puzzle-kicker {
+  color: var(--accent);
+  font-size: 8px;
+  font-weight: 850;
+  letter-spacing: 1.1px;
+}
+
+.sidebar-puzzle-heading strong {
+  color: var(--text);
+  font: 800 12px Manrope, sans-serif;
+}
+
+.sidebar-puzzle-rating {
+  min-width: 36px;
+  padding: 4px 6px;
+  border: 1px solid var(--border);
+  border-radius: 7px;
+  color: var(--accent);
+  background: var(--surface);
+  font-size: 9px;
+  font-weight: 850;
+  text-align: center;
+}
+
+.sidebar-chess-board {
+  width: 100%;
+  max-width: 190px;
+  aspect-ratio: 1;
+  display: grid;
+  grid-template-columns: repeat(8, minmax(0, 1fr));
+  overflow: hidden;
+  margin: 0 auto;
+  border: 2px solid color-mix(in srgb, var(--border) 85%, #000);
+  border-radius: 7px;
+  box-shadow: 0 5px 16px #0002;
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+.sidebar-chess-square {
+  position: relative;
+  min-width: 0;
+  aspect-ratio: 1;
+  display: grid;
+  place-items: center;
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  cursor: pointer;
+  -webkit-tap-highlight-color: transparent;
+  touch-action: manipulation;
+}
+
+.sidebar-chess-square.light-square {
+  background: #e8edf0;
+}
+
+.sidebar-chess-square.dark-square {
+  background: #7892a6;
+}
+
+.sidebar-chess-square.selected-square {
+  background: #e7c65f;
+}
+
+.sidebar-chess-square:focus-visible {
+  z-index: 2;
+  outline: 2px solid #1f78ce;
+  outline-offset: -2px;
+}
+
+.sidebar-chess-square:disabled {
+  cursor: default;
+}
+
+.sidebar-chess-piece {
+  position: relative;
+  z-index: 1;
+  display: block;
+  font-family: "Segoe UI Symbol", "Noto Sans Symbols 2", "DejaVu Sans", serif;
+  font-size: clamp(18px, 2vw, 28px);
+  line-height: 1;
+  pointer-events: none;
+}
+
+.sidebar-chess-piece.white-piece {
+  color: #fffdf4;
+  text-shadow:
+    -1px -1px 0 #273543,
+    1px -1px 0 #273543,
+    -1px 1px 0 #273543,
+    1px 1px 0 #273543,
+    0 2px 2px #27354399;
+}
+
+.sidebar-chess-piece.black-piece {
+  color: #17212b;
+  text-shadow: 0 1px 0 #f4f1e8aa;
+}
+
+.sidebar-chess-square.legal-destination i {
+  position: absolute;
+  width: 23%;
+  height: 23%;
+  border-radius: 50%;
+  background: #123f2b99;
+  pointer-events: none;
+}
+
+.sidebar-chess-square.legal-destination:has(.sidebar-chess-piece) {
+  box-shadow: inset 0 0 0 3px #28784c;
+}
+
+.sidebar-board-coordinate {
+  position: absolute;
+  z-index: 2;
+  color: #243342;
+  font: 800 7px "DM Sans", sans-serif;
+  pointer-events: none;
+}
+
+.rank-coordinate {
+  top: 2px;
+  left: 3px;
+}
+
+.file-coordinate {
+  right: 3px;
+  bottom: 1px;
+}
+
+.sidebar-puzzle-feedback {
+  min-height: 26px;
+  margin: 0;
+  color: var(--muted);
+  font-size: 9px;
+  line-height: 1.45;
+  text-align: center;
+}
+
+.sidebar-puzzle-feedback.solved {
+  color: #35b58b;
+  font-weight: 800;
+}
+
+.sidebar-puzzle-footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 5px;
+  padding-top: 7px;
+  border-top: 1px solid var(--border-soft);
+}
+
+.sidebar-puzzle-footer span {
+  color: var(--muted-2);
+  font-size: 8px;
+}
+
+.sidebar-puzzle-footer button,
+.sidebar-puzzle-message button,
+.sidebar-promotion-chooser button {
+  padding: 6px 8px;
+  border: 1px solid var(--border);
+  border-radius: 7px;
+  color: var(--text);
+  background: var(--surface);
+  font-size: 8px;
+  font-weight: 750;
+  cursor: pointer;
+}
+
+.sidebar-puzzle-message {
+  display: grid;
+  gap: 8px;
+  justify-items: center;
+  padding: 14px 7px;
+  color: var(--muted);
+  font-size: 9px;
+  line-height: 1.5;
+  text-align: center;
+}
+
+.sidebar-puzzle-error {
+  color: #df858d;
+}
+
+.sidebar-promotion-chooser {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 5px;
+}
+
+.sidebar-promotion-chooser span {
+  flex-basis: 100%;
+  color: var(--muted);
+  font-size: 8px;
+  text-align: center;
+}
+
+.sidebar-puzzle-footer button:active,
+.sidebar-puzzle-message button:active,
+.sidebar-promotion-chooser button:active {
+  transform: translateY(1px);
+}
+
+@media (max-width: 900px) {
+  .sidebar-daily-puzzle {
+    flex: 0 0 100%;
+    width: min(100%, 290px);
+    margin: 10px auto 3px;
+  }
+
+  .sidebar-chess-board {
+    max-width: 258px;
+  }
+
+  .sidebar-chess-piece {
+    font-size: clamp(23px, 5vw, 35px);
+  }
+}
+
+@media (max-width: 620px) {
+  html,
+  body,
+  #root,
+  .app-shell {
+    min-height: 100vh;
+    min-height: 100svh;
+    min-height: 100dvh;
+  }
+
+  .sidebar-daily-puzzle {
+    width: min(100%, 280px);
+    padding: 11px;
+  }
+
+  .sidebar-chess-board {
+    max-width: 252px;
+  }
+
+  .sidebar-chess-piece {
+    font-size: clamp(22px, 7vw, 34px);
+  }
+}
+/* Tam ekran tema zemini: mobil tarayıcıda altta beyaz alan kalmasını önler */
+html,
+body,
+#root {
+  width: 100%;
+  min-height: 100%;
+  margin: 0;
+}
+
+html,
+body {
+  min-height: 100vh;
+  min-height: 100dvh;
+}
+
+body {
+  overflow-x: hidden;
+}
+
+#root {
+  min-height: 100vh;
+  min-height: 100dvh;
+}
+
+.app-shell {
+  width: 100%;
+  min-height: 100vh;
+  min-height: 100svh;
+  min-height: 100dvh;
+}
+
+/* Sol menüde Lichess günlük puzzle tahtası */
+.sidebar-daily-puzzle {
+  display: grid;
+  gap: 9px;
+  width: 100%;
+  margin-top: 13px;
+  padding: 10px;
+  border: 1px solid var(--border-soft);
+  border-radius: 14px;
+  background: color-mix(in srgb, var(--surface-2) 65%, var(--surface));
+  box-shadow: var(--shadow);
+}
+
+.sidebar-puzzle-heading {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.sidebar-puzzle-heading > div {
+  display: grid;
+  gap: 3px;
+}
+
+.sidebar-puzzle-kicker {
+  color: var(--accent);
+  font-size: 8px;
+  font-weight: 850;
+  letter-spacing: 1.1px;
+}
+
+.sidebar-puzzle-heading strong {
+  color: var(--text);
+  font: 800 12px Manrope, sans-serif;
+}
+
+.sidebar-puzzle-rating {
+  min-width: 36px;
+  padding: 4px 6px;
+  border: 1px solid var(--border);
+  border-radius: 7px;
+  color: var(--accent);
+  background: var(--surface);
+  font-size: 9px;
+  font-weight: 850;
+  text-align: center;
+}
+
+.sidebar-chess-board {
+  width: 100%;
+  max-width: 190px;
+  aspect-ratio: 1;
+  display: grid;
+  grid-template-columns: repeat(8, minmax(0, 1fr));
+  overflow: hidden;
+  margin: 0 auto;
+  border: 2px solid color-mix(in srgb, var(--border) 85%, #000);
+  border-radius: 7px;
+  box-shadow: 0 5px 16px #0002;
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+.sidebar-chess-square {
+  position: relative;
+  min-width: 0;
+  aspect-ratio: 1;
+  display: grid;
+  place-items: center;
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  cursor: pointer;
+  -webkit-tap-highlight-color: transparent;
+  touch-action: manipulation;
+}
+
+.sidebar-chess-square.light-square {
+  background: #e8edf0;
+}
+
+.sidebar-chess-square.dark-square {
+  background: #7892a6;
+}
+
+.sidebar-chess-square.selected-square {
+  background: #e7c65f;
+}
+
+.sidebar-chess-square:focus-visible {
+  z-index: 2;
+  outline: 2px solid #1f78ce;
+  outline-offset: -2px;
+}
+
+.sidebar-chess-square:disabled {
+  cursor: default;
+}
+
+.sidebar-chess-piece {
+  position: relative;
+  z-index: 1;
+  display: block;
+  font-family: "Segoe UI Symbol", "Noto Sans Symbols 2", "DejaVu Sans", serif;
+  font-size: clamp(18px, 2vw, 28px);
+  line-height: 1;
+  pointer-events: none;
+}
+
+.sidebar-chess-piece.white-piece {
+  color: #fffdf4;
+  text-shadow:
+    -1px -1px 0 #273543,
+    1px -1px 0 #273543,
+    -1px 1px 0 #273543,
+    1px 1px 0 #273543,
+    0 2px 2px #27354399;
+}
+
+.sidebar-chess-piece.black-piece {
+  color: #17212b;
+  text-shadow: 0 1px 0 #f4f1e8aa;
+}
+
+.sidebar-chess-square.legal-destination i {
+  position: absolute;
+  width: 23%;
+  height: 23%;
+  border-radius: 50%;
+  background: #123f2b99;
+  pointer-events: none;
+}
+
+.sidebar-chess-square.legal-destination:has(.sidebar-chess-piece) {
+  box-shadow: inset 0 0 0 3px #28784c;
+}
+
+.sidebar-board-coordinate {
+  position: absolute;
+  z-index: 2;
+  color: #243342;
+  font: 800 7px "DM Sans", sans-serif;
+  pointer-events: none;
+}
+
+.rank-coordinate {
+  top: 2px;
+  left: 3px;
+}
+
+.file-coordinate {
+  right: 3px;
+  bottom: 1px;
+}
+
+.sidebar-puzzle-feedback {
+  min-height: 26px;
+  margin: 0;
+  color: var(--muted);
+  font-size: 9px;
+  line-height: 1.45;
+  text-align: center;
+}
+
+.sidebar-puzzle-feedback.solved {
+  color: #35b58b;
+  font-weight: 800;
+}
+
+.sidebar-puzzle-footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 5px;
+  padding-top: 7px;
+  border-top: 1px solid var(--border-soft);
+}
+
+.sidebar-puzzle-footer span {
+  color: var(--muted-2);
+  font-size: 8px;
+}
+
+.sidebar-puzzle-footer button,
+.sidebar-puzzle-message button,
+.sidebar-promotion-chooser button {
+  padding: 6px 8px;
+  border: 1px solid var(--border);
+  border-radius: 7px;
+  color: var(--text);
+  background: var(--surface);
+  font-size: 8px;
+  font-weight: 750;
+  cursor: pointer;
+}
+
+.sidebar-puzzle-message {
+  display: grid;
+  gap: 8px;
+  justify-items: center;
+  padding: 14px 7px;
+  color: var(--muted);
+  font-size: 9px;
+  line-height: 1.5;
+  text-align: center;
+}
+
+.sidebar-puzzle-error {
+  color: #df858d;
+}
+
+.sidebar-promotion-chooser {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 5px;
+}
+
+.sidebar-promotion-chooser span {
+  flex-basis: 100%;
+  color: var(--muted);
+  font-size: 8px;
+  text-align: center;
+}
+
+.sidebar-puzzle-footer button:active,
+.sidebar-puzzle-message button:active,
+.sidebar-promotion-chooser button:active {
+  transform: translateY(1px);
+}
+
+@media (max-width: 900px) {
+  .sidebar-daily-puzzle {
+    flex: 0 0 100%;
+    width: min(100%, 290px);
+    margin: 10px auto 3px;
+  }
+
+  .sidebar-chess-board {
+    max-width: 258px;
+  }
+
+  .sidebar-chess-piece {
+    font-size: clamp(23px, 5vw, 35px);
+  }
+}
+
+@media (max-width: 620px) {
+  html,
+  body,
+  #root,
+  .app-shell {
+    min-height: 100vh;
+    min-height: 100svh;
+    min-height: 100dvh;
+  }
+
+  .sidebar-daily-puzzle {
+    width: min(100%, 280px);
+    padding: 11px;
+  }
+
+  .sidebar-chess-board {
+    max-width: 252px;
+  }
+
+  .sidebar-chess-piece {
+    font-size: clamp(22px, 7vw, 34px);
+  }
+}
+
+/* Küçük önizleme: tahtaya dokununca büyük çözüm penceresi açılır. */
+.sidebar-puzzle-preview-trigger {
+  display: grid;
+  justify-items: center;
+  gap: 7px;
+  width: 100%;
+  margin: 0;
+  padding: 0;
+  border: 0 !important;
+  border-radius: 9px;
+  color: var(--text);
+  background: transparent !important;
+  box-shadow: none !important;
+  text-align: center;
+  cursor: pointer;
+  appearance: none;
+  -webkit-appearance: none;
+}
+
+.sidebar-puzzle-preview-trigger:hover {
+  filter: brightness(1.04);
+}
+
+.sidebar-puzzle-preview-trigger:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 4px;
+}
+
+.sidebar-chess-board-preview {
+  max-width: 190px;
+  pointer-events: none;
+}
+
+.sidebar-puzzle-enlarge-hint {
+  color: var(--accent);
+  font-size: 9px;
+  font-weight: 800;
+  letter-spacing: .1px;
+}
+
+/* Genel buton stillerinin karelerin üzerine çizgi basmasını engelle. */
+.sidebar-chess-board .sidebar-chess-square {
+  box-sizing: border-box;
+  display: grid;
+  width: 100%;
+  min-width: 0;
+  min-height: 0;
+  aspect-ratio: 1 / 1;
+  margin: 0 !important;
+  padding: 0 !important;
+  border: 0 !important;
+  border-radius: 0 !important;
+  outline: 0;
+  background-image: none !important;
+  box-shadow: none;
+  appearance: none;
+  -webkit-appearance: none;
+}
+
+.sidebar-chess-board .sidebar-chess-square::before,
+.sidebar-chess-board .sidebar-chess-square::after {
+  display: none !important;
+  content: none !important;
+}
+
+.sidebar-chess-board .sidebar-chess-square.light-square {
+  background-color: #e8edf0 !important;
+}
+
+.sidebar-chess-board .sidebar-chess-square.dark-square {
+  background-color: #7892a6 !important;
+}
+
+.sidebar-chess-board .sidebar-chess-square.selected-square {
+  background-color: #e7c65f !important;
+}
+
+.sidebar-puzzle-modal-backdrop {
+  position: fixed;
+  z-index: 10000;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  overflow: auto;
+  padding: 18px;
+  background: rgb(3 9 18 / 78%);
+  -webkit-backdrop-filter: blur(7px);
+  backdrop-filter: blur(7px);
+}
+
+.sidebar-puzzle-modal {
+  display: grid;
+  gap: 14px;
+  width: min(100%, 820px);
+  max-height: min(94vh, 940px);
+  max-height: min(94dvh, 940px);
+  overflow: auto;
+  padding: clamp(14px, 2.5vw, 24px);
+  border: 1px solid var(--border-soft);
+  border-radius: 20px;
+  color: var(--text);
+  background: var(--surface, #101e31);
+  box-shadow: 0 24px 90px rgb(0 0 0 / 42%);
+}
+
+.sidebar-puzzle-modal-header {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-height: 40px;
+}
+
+.sidebar-puzzle-modal-header > div {
+  display: grid;
+  gap: 3px;
+  margin-right: auto;
+}
+
+.sidebar-puzzle-modal-header strong {
+  color: var(--text);
+  font: 850 18px Manrope, sans-serif;
+}
+
+.sidebar-puzzle-modal-close {
+  display: grid;
+  place-items: center;
+  flex: 0 0 38px;
+  width: 38px;
+  height: 38px;
+  padding: 0;
+  border: 1px solid var(--border);
+  border-radius: 11px;
+  color: var(--text);
+  background: var(--surface-2);
+  font-size: 26px;
+  line-height: 1;
+  cursor: pointer;
+}
+
+.sidebar-chess-board-expanded {
+  width: min(100%, 620px, calc(100dvh - 230px));
+  max-width: 620px;
+  margin: 0 auto;
+  border: 3px solid #3d5a72;
+  border-radius: 10px;
+  box-shadow: 0 10px 35px rgb(0 0 0 / 28%);
+}
+
+.sidebar-chess-board-expanded .sidebar-chess-square {
+  cursor: pointer;
+  touch-action: manipulation;
+}
+
+.sidebar-chess-board-expanded .sidebar-chess-piece {
+  font-size: clamp(25px, 8vw, 58px);
+  line-height: 1;
+}
+
+.sidebar-chess-board-expanded .sidebar-board-coordinate {
+  font-size: clamp(9px, 1.6vw, 13px);
+}
+
+.sidebar-chess-board-expanded .rank-coordinate {
+  top: 4px;
+  left: 5px;
+}
+
+.sidebar-chess-board-expanded .file-coordinate {
+  right: 5px;
+  bottom: 3px;
+}
+
+.sidebar-puzzle-modal-message {
+  min-height: 220px;
+  align-content: center;
+  font-size: 14px;
+}
+
+.sidebar-puzzle-modal-feedback {
+  min-height: 22px;
+  font-size: 13px;
+}
+
+.sidebar-puzzle-modal-footer {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-wrap: wrap;
+  gap: 9px;
+  padding-top: 12px;
+  border-top: 1px solid var(--border-soft);
+}
+
+.sidebar-puzzle-modal-footer span {
+  margin-right: auto;
+  color: var(--muted);
+  font-size: 11px;
+}
+
+.sidebar-puzzle-modal-footer button {
+  min-height: 38px;
+  padding: 8px 13px;
+  border: 1px solid var(--border);
+  border-radius: 9px;
+  color: var(--text);
+  background: var(--surface-2);
+  font-size: 12px;
+  font-weight: 800;
+  cursor: pointer;
+}
+
+.sidebar-puzzle-modal-footer button:first-of-type {
+  border-color: color-mix(in srgb, var(--accent) 55%, var(--border));
+  color: var(--accent);
+}
+
+.sidebar-puzzle-modal .sidebar-promotion-chooser {
+  gap: 8px;
+}
+
+.sidebar-puzzle-modal .sidebar-promotion-chooser span {
+  font-size: 12px;
+}
+
+.sidebar-puzzle-modal .sidebar-promotion-chooser button {
+  min-height: 36px;
+  padding: 8px 12px;
+  font-size: 11px;
+}
+
+@media (max-width: 620px) {
+  .sidebar-puzzle-modal-backdrop {
+    align-items: center;
+    padding: 8px;
+  }
+
+  .sidebar-puzzle-modal {
+    gap: 11px;
+    width: 100%;
+    max-height: 96vh;
+    max-height: 96dvh;
+    padding: 12px;
+    border-radius: 15px;
+  }
+
+  .sidebar-puzzle-modal-header strong {
+    font-size: 16px;
+  }
+
+  .sidebar-chess-board-expanded {
+    width: min(100%, calc(100dvh - 210px));
+    border-width: 2px;
+    border-radius: 6px;
+  }
+
+  .sidebar-chess-board-expanded .sidebar-chess-piece {
+    font-size: clamp(24px, 8.5vw, 43px);
+  }
+
+  .sidebar-puzzle-modal-feedback {
+    font-size: 12px;
+  }
+
+  .sidebar-puzzle-modal-footer span {
+    flex-basis: 100%;
+    margin-right: 0;
+    text-align: center;
+  }
+}
+/* Lichess kartı: özel satranç tahtası yerine Lichess'in kendi puzzle sayfasına gider. */
+.sidebar-daily-puzzle {
+  display: grid;
+  gap: 10px;
+  width: 100%;
+  margin-top: 13px;
+  padding: 12px;
+  border: 1px solid var(--border-soft);
+  border-radius: 14px;
+  background: color-mix(in srgb, var(--surface-2) 65%, var(--surface));
+  box-shadow: var(--shadow);
+}
+
+.sidebar-puzzle-heading {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.sidebar-puzzle-heading > div {
+  display: grid;
+  gap: 4px;
+}
+
+.sidebar-puzzle-kicker {
+  color: var(--accent);
+  font-size: 8px;
+  font-weight: 850;
+  letter-spacing: 1.1px;
+}
+
+.sidebar-puzzle-heading strong {
+  color: var(--text);
+  font: 800 13px Manrope, sans-serif;
+}
+
+.sidebar-puzzle-rating {
+  min-width: 40px;
+  padding: 5px 7px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  color: var(--accent);
+  background: var(--surface);
+  font-size: 10px;
+  font-weight: 850;
+  text-align: center;
+}
+
+.sidebar-puzzle-description {
+  margin: 0;
+  color: var(--muted);
+  font-size: 10px;
+  line-height: 1.55;
+}
+
+.sidebar-puzzle-meta {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  color: var(--muted-2);
+  font-size: 9px;
+}
+
+.sidebar-puzzle-open-link {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  width: 100%;
+  min-height: 36px;
+  padding: 9px 11px;
+  border: 1px solid color-mix(in srgb, #4d9b78 45%, var(--border));
+  border-radius: 9px;
+  color: #f7fff9 !important;
+  background: #247653;
+  font-size: 10px;
+  font-weight: 850;
+  text-align: center;
+  text-decoration: none !important;
+  transition: background 140ms ease, transform 140ms ease;
+}
+
+.sidebar-puzzle-open-link:hover {
+  background: #1e6647;
+  transform: translateY(-1px);
+}
+
+.sidebar-puzzle-open-link span {
+  font-size: 13px;
+  line-height: 1;
+}
+
+.sidebar-puzzle-error-text {
+  margin: 0;
+  color: var(--muted);
+  font-size: 9px;
+  line-height: 1.45;
+}
+
+.sidebar-puzzle-retry {
+  justify-self: center;
+  padding: 4px 6px;
+  border: 0;
+  color: var(--muted);
+  background: transparent;
+  font-size: 9px;
+  cursor: pointer;
+}
+
+.sidebar-puzzle-message {
+  padding: 8px 3px;
+  color: var(--muted);
+  font-size: 9px;
+  line-height: 1.5;
+  text-align: center;
+}
+
+@media (max-width: 900px) {
+  .sidebar-daily-puzzle {
+    flex: 0 0 100%;
+    width: min(100%, 290px);
+    margin: 10px auto 3px;
+  }
+}
+
+@media (max-width: 620px) {
+  .sidebar-daily-puzzle {
+    width: min(100%, 280px);
+    padding: 12px;
+  }
+}
+/* Açılış Öğren bağlantısı: Lichess günlük puzzle kartının hemen altında görünür. */
+.sidebar-opening-learn {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  margin-top: 10px;
+  padding: 12px;
+  border: 1px solid var(--border-soft);
+  border-radius: 14px;
+  color: var(--text) !important;
+  background: color-mix(in srgb, var(--surface-2) 65%, var(--surface));
+  box-shadow: var(--shadow);
+  text-decoration: none !important;
+  transition: border-color 140ms ease, transform 140ms ease, background 140ms ease;
+}
+
+.sidebar-opening-learn:hover {
+  border-color: var(--accent);
+  background: var(--surface-2);
+  transform: translateY(-1px);
+}
+
+.sidebar-opening-icon {
+  display: grid;
+  flex: 0 0 34px;
+  width: 34px;
+  height: 34px;
+  place-items: center;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  color: var(--accent);
+  background: var(--surface);
+  font-size: 20px;
+  line-height: 1;
+}
+
+.sidebar-opening-copy {
+  display: grid;
+  min-width: 0;
+  gap: 3px;
+}
+
+.sidebar-opening-kicker {
+  color: var(--accent);
+  font-size: 8px;
+  font-weight: 850;
+  letter-spacing: 1px;
+}
+
+.sidebar-opening-copy strong {
+  color: var(--text);
+  font: 800 13px Manrope, sans-serif;
+}
+
+.sidebar-opening-copy small {
+  color: var(--muted);
+  font-size: 9px;
+  line-height: 1.45;
+}
+
+.sidebar-opening-arrow {
+  margin-left: auto;
+  color: var(--muted);
+  font-size: 16px;
+  font-weight: 800;
+}
+
+@media (max-width: 900px) {
+  .sidebar-opening-learn {
+    flex: 0 0 100%;
+    width: min(100%, 290px);
+    margin: 8px auto 3px;
+  }
+}
+
+@media (max-width: 620px) {
+  .sidebar-opening-learn {
+    width: min(100%, 280px);
+    padding: 12px;
+  }
+}
+/* Sol menüdeki iki satranç kısayolu: Açılış Öğren ve Puzzle Çöz. */
+.sidebar-chess-shortcut {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  min-height: 44px;
+  margin: 5px 0;
+  padding: 9px 11px;
+  border: 1px solid var(--border-soft);
+  border-radius: 10px;
+  color: var(--text) !important;
+  background: color-mix(in srgb, var(--surface-2) 65%, var(--surface));
+  box-shadow: var(--shadow);
+  text-decoration: none !important;
+  transition: border-color 140ms ease, background 140ms ease, transform 140ms ease;
+}
+
+.sidebar-chess-shortcut:hover {
+  border-color: var(--accent);
+  background: var(--surface-2);
+  transform: translateY(-1px);
+}
+
+.sidebar-chess-shortcut:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+.sidebar-chess-shortcut-icon {
+  display: grid;
+  flex: 0 0 28px;
+  width: 28px;
+  height: 28px;
+  place-items: center;
+  color: var(--accent);
+  font-size: 21px;
+  line-height: 1;
+}
+
+.sidebar-chess-shortcut strong {
+  color: var(--text);
+  font: 800 12px Manrope, sans-serif;
+}
+
+.sidebar-chess-shortcut-arrow {
+  margin-left: auto;
+  color: var(--muted);
+  font-size: 15px;
+  font-weight: 800;
+}
+
+@media (max-width: 900px) {
+  .sidebar-chess-shortcut {
+    flex: 0 0 100%;
+    width: min(100%, 290px);
+    margin: 3px auto;
+  }
+}
+
+@media (max-width: 620px) {
+  .sidebar-chess-shortcut {
+    width: min(100%, 280px);
+    min-height: 42px;
+    padding: 8px 11px;
+  }
+}
+/* Sol menünün içerikten daha uzun görünmesine neden olan boş alanı kaldırır. */
+.app-layout > .sidebar {
+  min-height: 0 !important;
+  height: fit-content;
+}
+
+/* İki satranç kısayolunun altında fazladan kenar boşluğu bırakma. */
+.app-layout > .sidebar > .sidebar-chess-shortcut:last-child {
+  margin-bottom: 0;
+}
+
+@media (max-width: 900px) {
+  .app-layout > .sidebar {
+    min-height: 0 !important;
+    height: auto;
+  }
+}

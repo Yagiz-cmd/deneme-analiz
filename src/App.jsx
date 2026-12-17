@@ -60,6 +60,7 @@ function mapExam(row) {
   }
 }
 
+
 function mapQuestion(row) {
   return {
     id: row.id,
@@ -70,9 +71,61 @@ function mapQuestion(row) {
     note: row.note || '',
     correctOption: row.correct_option || '',
     needsReview: Boolean(row.needs_review),
+    createdAt: row.created_at ?? '',
     images: [],
   }
 }
+
+
+
+function groupStandaloneQuestionsByTopic(questions, needsReview = false) {
+  const groups = new Map()
+
+  const filtered = (questions || [])
+    .filter((question) => Boolean(question.needsReview) === needsReview)
+    .slice()
+    .sort((a, b) => {
+      const dateA = Date.parse(a.createdAt || '') || 0
+      const dateB = Date.parse(b.createdAt || '') || 0
+
+      if (dateA !== dateB) return dateA - dateB
+
+      const numberA = Number(a.number)
+      const numberB = Number(b.number)
+      if (
+        Number.isFinite(numberA) &&
+        Number.isFinite(numberB) &&
+        numberA !== numberB
+      ) {
+        return numberA - numberB
+      }
+
+      return String(a.id).localeCompare(String(b.id))
+    })
+
+  filtered.forEach((question) => {
+    const topic = String(
+      question.topic || 'Konu belirtilmedi'
+    ).trim() || 'Konu belirtilmedi'
+
+    const key = topic.toLocaleLowerCase('tr-TR')
+
+    if (!groups.has(key)) {
+      groups.set(key, {
+        key,
+        topic,
+        questions: [],
+      })
+    }
+
+    groups.get(key).questions.push(question)
+  })
+
+  return [...groups.values()]
+}
+
+
+
 
 function netOf(exam) {
   const value = Number.isFinite(exam.net)
@@ -438,6 +491,17 @@ function App() {
   const [showEditExam, setShowEditExam] = useState(false)
   const [reviewUpdatingId, setReviewUpdatingId] = useState('')
   const [adminSuccess, setAdminSuccess] = useState('')
+
+  useEffect(() => {
+    const pageBackground = theme === 'light' ? '#eff6ff' : '#071426'
+    document.documentElement.style.backgroundColor = pageBackground
+    document.body.style.backgroundColor = pageBackground
+
+    return () => {
+      document.documentElement.style.backgroundColor = ''
+      document.body.style.backgroundColor = ''
+    }
+  }, [theme])
 
   const loadExams = useCallback(async () => {
     setIsLoading(true)
@@ -1053,7 +1117,28 @@ const handleThemeButtonPress = () => {
             </button>
           )}
           <div className="sidebar-divider" />
-          <div className="sidebar-footnote">Deneme arşivin<br />tek bir yerde.</div>
+          <a
+            className="sidebar-chess-shortcut"
+            href="https://chessdoctrine.com/chess-openings/"
+            target="_blank"
+            rel="noopener noreferrer"
+            aria-label="Açılış Öğren"
+          >
+            <span className="sidebar-chess-shortcut-icon" aria-hidden="true">♟</span>
+            <strong>Açılış Öğren</strong>
+            <span className="sidebar-chess-shortcut-arrow" aria-hidden="true">↗</span>
+          </a>
+          <a
+            className="sidebar-chess-shortcut"
+            href="https://lichess.org/training/daily"
+            target="_blank"
+            rel="noopener noreferrer"
+            aria-label="Puzzle Çöz"
+          >
+            <span className="sidebar-chess-shortcut-icon" aria-hidden="true">🧩</span>
+            <strong>Puzzle Çöz</strong>
+            <span className="sidebar-chess-shortcut-arrow" aria-hidden="true">↗</span>
+          </a>
         </aside>
 
         <main className="workspace">
@@ -1065,6 +1150,8 @@ const handleThemeButtonPress = () => {
                   <button key={subject} className={`subject-chip ${activeSubject === subject ? 'active' : ''}`} onClick={() => setActiveSubject(subject)}>{subject}</button>
                 ))}
               </section>
+
+              
 
               {activeSubject === 'Tüm Dersler' && (
                 <section className="overview-stats-table" aria-label="Genel istatistikler">
@@ -1137,87 +1224,100 @@ const handleThemeButtonPress = () => {
             </>
           )}
 
+          
           {page === 'repeat' && (
             <section className="subpage-section">
               <div className="subpage-heading">
-                <div><span className="section-kicker">SORU TAKİBİ</span><h1>Tekrar listesi</h1></div>
-                <span className="result-count">{repeatQuestions.length} soru</span>
+                <div>
+                  <span className="section-kicker">SORU TAKİBİ</span>
+                  <h1>Tekrar listesi</h1>
+                </div>
+                <span className="result-count">
+                  {repeatQuestions.length + standaloneQuestions.filter((item) => item.needsReview).length} soru
+                </span>
               </div>
+
               <div className="repeat-list-panel">
                 {repeatError ? (
-  <div className="empty-state" role="alert">
-    Tekrar listesi yüklenemedi: {repeatError}
-  </div>
-) : repeatQuestions.length > 0 ||
-  standaloneQuestions.some((item) => item.needsReview) ? (
-  <>
-    {repeatQuestions.map((item) => (
-      <div className="repeat-row" key={item.id}>
-        <span className="repeat-dot">↻</span>
-        <div className="repeat-info">
-          <strong>{item.exam.subject} · {item.topic}</strong>
-          <span>{item.exam.name} · Soru {item.number ?? '—'}</span>
-        </div>
-        <span className={`status-tag ${item.status === 'Yanlış' ? 'wrong-tag' : ''}`}>
-          {item.status}
-        </span>
-        <button className="open-exam-link" onClick={() => openExam(item.exam)}>
-          Denemeyi aç <span>→</span>
-        </button>
-      </div>
-    ))}
+                  <div className="empty-state" role="alert">
+                    Tekrar listesi yüklenemedi: {repeatError}
+                  </div>
+                ) : repeatQuestions.length > 0 ||
+                  standaloneQuestions.some((item) => item.needsReview) ? (
+                  <>
+                    {repeatQuestions.map((item) => (
+                      <div className="repeat-row" key={item.id}>
+                        <span className="repeat-dot">↻</span>
+                        <div className="repeat-info">
+                          <strong>{item.exam.subject} · {item.topic}</strong>
+                          <span>{item.exam.name} · Soru {item.number ?? '—'}</span>
+                        </div>
+                        <span className={`status-tag ${item.status === 'Yanlış' ? 'wrong-tag' : ''}`}>
+                          {item.status}
+                        </span>
+                        <button className="open-exam-link" onClick={() => openExam(item.exam)}>
+                          Denemeyi aç <span>→</span>
+                        </button>
+                      </div>
+                    ))}
 
-    {standaloneQuestions
-      .filter((item) => item.needsReview)
-      .map((item) => (
-        <div className="repeat-row" key={`standalone-repeat-${item.id}`}>
-          <span className="repeat-dot">↻</span>
+                    {groupStandaloneQuestionsByTopic(standaloneQuestions, true).map((group) => (
+                      <div className="standalone-review-topic" key={group.key}>
+                        <div className="standalone-review-heading">
+                          <strong>{group.topic}</strong>
+                          <span>{group.questions.length} soru</span>
+                        </div>
 
-          <div className="repeat-info">
-            {item.images?.length > 0 ? (
-              <button
-                type="button"
-                className="standalone-question-title"
-                onClick={() => setStandaloneAnnotatingImage(item.images[0])}
-                title="Fotoğrafı ve çizim alanını aç"
-              >
-                {item.topic}
-              </button>
-            ) : (
-              <strong>{item.topic}</strong>
-            )}
-            <span>Bağımsız soru · Soru {item.number ?? '—'}</span>
-            {item.note && <span>{item.note}</span>}
-          </div>
+                        {group.questions.map((item, index) => (
+                          <div className="repeat-row" key={`standalone-repeat-${item.id}`}>
+                            <span className="repeat-dot">↻</span>
+                            <div className="repeat-info">
+                              {item.images?.length > 0 ? (
+                                <button
+                                  type="button"
+                                  className="standalone-question-title"
+                                  onClick={() => setStandaloneAnnotatingImage(item.images[0])}
+                                  title="Fotoğrafı ve çizim alanını aç"
+                                >
+                                  {group.topic} · {index + 1}
+                                </button>
+                              ) : (
+                                <strong>{group.topic} · {index + 1}</strong>
+                              )}
+                              <span>Bağımsız soru</span>
+                              {item.note && <span>{item.note}</span>}
+                            </div>
 
-          <span className="status-tag">Bağımsız soru</span>
+                            <span className="status-tag">Bağımsız soru</span>
 
-          <button
-            className="open-exam-link"
-            disabled={reviewUpdatingId === item.id}
-            onClick={() => handleToggleQuestionReview(item)}
-          >
-            {reviewUpdatingId === item.id ? 'Kaydediliyor...' : 'Tekrardan çıkar'}
-          </button>
+                            <button
+                              className="open-exam-link"
+                              disabled={reviewUpdatingId === item.id}
+                              onClick={() => handleToggleQuestionReview(item)}
+                            >
+                              {reviewUpdatingId === item.id ? 'Kaydediliyor...' : 'Tekrardan çıkar'}
+                            </button>
 
-          {adminToken && (
-            <button
-              type="button"
-              className="exam-danger-button"
-              disabled={standaloneDeletingId === item.id}
-              onClick={() => handleDeleteStandaloneQuestion(item)}
-            >
-              {standaloneDeletingId === item.id ? 'Siliniyor...' : 'Soruyu sil'}
-            </button>
-          )}
-        </div>
-      ))}
-  </>
-) : (
-  <div className="empty-state">
-    Henüz tekrar için işaretlenmiş soru bulunmuyor.
-  </div>
-)}
+                            {adminToken && (
+                              <button
+                                type="button"
+                                className="exam-danger-button"
+                                disabled={standaloneDeletingId === item.id}
+                                onClick={() => handleDeleteStandaloneQuestion(item)}
+                              >
+                                {standaloneDeletingId === item.id ? 'Siliniyor...' : 'Soruyu sil'}
+                              </button>
+                            )}
+                          </div>
+                        ))}
+                      </div>
+                    ))}
+                  </>
+                ) : (
+                  <div className="empty-state">
+                    Henüz tekrar için işaretlenmiş soru bulunmuyor.
+                  </div>
+                )}
               </div>
 
               <div className="subpage-heading">
@@ -1230,104 +1330,86 @@ const handleThemeButtonPress = () => {
                 </span>
               </div>
 
-              <div className="repeat-list-panel">
-                {standaloneQuestions.some((item) => !item.needsReview) ? (
-                  standaloneQuestions
-  .filter((item) => !item.needsReview)
-  .map((item) => (
-                    <div className="repeat-row" key={`standalone-${item.id}`}>
-                      <span className="repeat-dot">✎</span>
+              <div className="repeat-list-panel standalone-archive-panel">
+                {groupStandaloneQuestionsByTopic(standaloneQuestions).length > 0 ? (
+                  <div className="standalone-topic-groups">
+                    {groupStandaloneQuestionsByTopic(standaloneQuestions).map((group) => (
+                      <section className="standalone-topic-group" key={group.key}>
+                        <div className="standalone-topic-group-heading">
+                          <div>
+                            <h3>{group.topic}</h3>
+                            <span>{group.questions.length} soru</span>
+                          </div>
+                        </div>
 
-                      <div className="repeat-info">
-                        {item.images?.length > 0 ? (
-  <button
-    type="button"
-    className="standalone-question-title"
-    onClick={() => setStandaloneAnnotatingImage(item.images[0])}
-    title="Fotoğrafı ve çizim alanını aç"
-  >
-    {item.topic}
-  </button>
-) : (
-  <strong>{item.topic}</strong>
-)}
-                        <span>
-                          Bağımsız soru · Soru {item.number ?? '—'}
-                        </span>
+                        <div className="standalone-topic-question-list">
+                          {group.questions.map((item, index) => (
+                            <div
+                              className="repeat-row standalone-question-row"
+                              key={`standalone-${item.id}`}
+                            >
+                              <span className="repeat-dot">✎</span>
 
-                        {item.correctOption && (
-                          <span>Doğru cevap: {item.correctOption}</span>
-                        )}
+                              <div className="repeat-info">
+                                {item.images?.length > 0 ? (
+                                  <button
+                                    type="button"
+                                    className="standalone-question-title"
+                                    onClick={() => setStandaloneAnnotatingImage(item.images[0])}
+                                    title="Fotoğrafı ve çizim alanını aç"
+                                  >
+                                    {group.topic} · {index + 1}
+                                  </button>
+                                ) : (
+                                  <strong>{group.topic} · {index + 1}</strong>
+                                )}
 
-                        {item.note && <span>{item.note}</span>}
-                        {item.images?.length > 0 && (
-  <div className="question-image-row">
-    {item.images.map((image) => (
-      <div className="question-image-item" key={image.id}>
-        <button
-          type="button"
-          onClick={() => setStandaloneAnnotatingImage(image)}
-          title="Tam ekran çalışma alanında aç"
-          style={{
-            display: 'block',
-            maxWidth: '100%',
-            padding: 0,
-            border: 0,
-            background: 'transparent',
-            cursor: 'crosshair',
-          }}
-        >
-          <img
-            src={image.url}
-            alt={image.name || 'Bağımsız soru görseli'}
-          />
-        </button>
-      </div>
-    ))}
-  </div>
-)}
-                      </div>
+                                <span>Bağımsız soru</span>
+                                {item.correctOption && (
+                                  <span>Doğru cevap: {item.correctOption}</span>
+                                )}
+                                {item.note && <span>{item.note}</span>}
+                              </div>
 
-                      <span className="status-tag">
-                        {item.needsReview
-                          ? 'Tekrar listesinde'
-                          : 'Arşivde'}
-                      </span>
+                              <span className="status-tag">Arşivde</span>
 
-                      {adminToken && (
-                        <button
-                          className="open-exam-link"
-                          disabled={reviewUpdatingId === item.id}
-                          onClick={() => handleToggleQuestionReview(item)}
-                        >
-                          {item.needsReview
-                            ? 'Tekrardan çıkar'
-                            : 'Tekrara ekle'}
-                        </button>
-                      )}
-                      {adminToken && (
-  <button
-    type="button"
-    className="exam-danger-button"
-    disabled={standaloneDeletingId === item.id}
-    onClick={() => handleDeleteStandaloneQuestion(item)}
-  >
-    {standaloneDeletingId === item.id
-      ? 'Siliniyor...'
-      : 'Soruyu tamamen sil'}
-  </button>
-)}
-                    </div>
-                  ))
+                              {adminToken && (
+                                <button
+                                  className="open-exam-link"
+                                  disabled={reviewUpdatingId === item.id}
+                                  onClick={() => handleToggleQuestionReview(item)}
+                                >
+                                  Tekrara ekle
+                                </button>
+                              )}
+
+                              {adminToken && (
+                                <button
+                                  type="button"
+                                  className="exam-danger-button"
+                                  disabled={standaloneDeletingId === item.id}
+                                  onClick={() => handleDeleteStandaloneQuestion(item)}
+                                >
+                                  {standaloneDeletingId === item.id
+                                    ? 'Siliniyor...'
+                                    : 'Soruyu tamamen sil'}
+                                </button>
+                              )}
+                            </div>
+                          ))}
+                        </div>
+                      </section>
+                    ))}
+                  </div>
                 ) : (
                   <div className="empty-state">
                     Henüz bağımsız soru eklenmemiş.
                   </div>
                 )}
               </div>
-
             </section>
           )}
+
 
           {page === 'weekly' && (
             <WeeklyAnalysisPage
@@ -2776,80 +2858,163 @@ function MonthlyReportsPage({ exams, adminToken, onOpenExam }) {
 }
 
 function MonthlyReportPreview({ report, onOpenExam }) {
+  const subjectsWithExams = (report.subjects || [])
+    .map((subject) => ({
+      ...subject,
+      exams: (report.exams || [])
+        .filter((exam) => exam.subject === subject.subject)
+        .slice()
+        .sort((a, b) => (
+          String(a.date || '').localeCompare(String(b.date || '')) ||
+          String(a.createdAt || '').localeCompare(String(b.createdAt || ''))
+        )),
+    }))
+    .filter((subject) => subject.exams.length > 0)
+
+  const subjectsWithTopics = subjectsWithExams
+    .filter((subject) => Array.isArray(subject.topics) && subject.topics.length > 0)
+
   return (
     <div className="monthly-report-content">
       <section className="monthly-summary-grid" aria-label="Aylık toplamlar">
-        <div className="monthly-summary-card"><span>Toplam deneme</span><strong>{formatReportNumber(report.summary.examCount)}</strong></div>
-        <div className="monthly-summary-card"><span>Doğru</span><strong>{formatReportNumber(report.summary.correct)}</strong></div>
-        <div className="monthly-summary-card wrong"><span>Yanlış</span><strong>{formatReportNumber(report.summary.wrong)}</strong></div>
-        <div className="monthly-summary-card blank"><span>Boş</span><strong>{formatReportNumber(report.summary.blank)}</strong></div>
-      </section>
-
-      <section className="detail-panel monthly-table-panel">
-        <div className="panel-heading"><div><span className="section-kicker">DERS BAZINDA</span><h2>Performans özeti</h2></div></div>
-        <div className="monthly-table-scroll"><table className="monthly-table">
-          <thead><tr><th>Ders</th><th>Deneme</th><th>Doğru</th><th>Yanlış</th><th>Boş</th></tr></thead>
-          <tbody>{report.subjects.map((item) => (
-            <tr key={item.subject}><th>{item.subject}</th><td>{item.examCount}</td><td>{item.correct}</td><td>{item.wrong}</td><td>{item.blank}</td></tr>
-          ))}</tbody>
-        </table></div>
-      </section>
-
-      <section className="detail-panel monthly-table-panel">
-        <div className="panel-heading"><div><span className="section-kicker">HAFTA HAFTA</span><h2>Haftalık değişim</h2></div><span className="stats-period">Salı-Pazar</span></div>
-        <div className="monthly-table-scroll"><table className="monthly-table">
-          <thead><tr><th>Dönem</th><th>Deneme</th><th>Doğru</th><th>Yanlış</th><th>Boş</th><th>Δ Deneme</th><th>Δ Doğru</th><th>Δ Yanlış</th><th>Δ Boş</th></tr></thead>
-          <tbody>{report.weeklyTrend.map((week) => (
-            <tr key={week.key}>
-              <th>{week.label}</th><td>{week.examCount}</td><td>{week.correct}</td><td>{week.wrong}</td><td>{week.blank}</td>
-              <td>{week.change ? `${week.change.examCount > 0 ? '+' : ''}${week.change.examCount}` : '—'}</td>
-              <td>{week.change ? `${week.change.correct > 0 ? '+' : ''}${week.change.correct}` : '—'}</td>
-              <td>{week.change ? `${week.change.wrong > 0 ? '+' : ''}${week.change.wrong}` : '—'}</td>
-              <td>{week.change ? `${week.change.blank > 0 ? '+' : ''}${week.change.blank}` : '—'}</td>
-            </tr>
-          ))}</tbody>
-        </table></div>
-        <p className="monthly-table-note">{report.weeklyNote}</p>
-      </section>
-
-      <section className="monthly-difficulty-section">
-        <div className="monthly-section-heading"><div><span className="section-kicker">YANLIŞ + BOŞ</span><h2>Zorlanılan konular</h2></div><span className="stats-period">Her derste en fazla 7 konu</span></div>
-        <div className="monthly-subject-topic-grid">
-          {report.subjects.map((subject) => (
-            <article className="monthly-subject-topic-card" key={subject.subject}>
-              <div className="monthly-subject-topic-heading"><h3>{subject.subject}</h3><small>{subject.examCount} deneme</small></div>
-              {subject.topics.length ? (
-                <div className="monthly-topic-list">{subject.topics.map((topic, index) => (
-                  <div className="monthly-topic-item" key={`${subject.subject}-${topic.name}`}>
-                    <span className="monthly-topic-rank">{index + 1}</span>
-                    <span className="monthly-topic-title">{topic.name}</span>
-                    <span className="monthly-topic-values"><b>{topic.wrong}</b><small>Y</small><b>{topic.blank}</b><small>B</small><strong>{topic.total}</strong></span>
-                  </div>
-                ))}</div>
-              ) : <p className="monthly-topic-empty">Bu ay konu bazlı yanlış veya boş kaydı yok.</p>}
-            </article>
-          ))}
+        <div className="monthly-summary-card">
+          <span>Toplam deneme</span>
+          <strong>{formatReportNumber(report.summary.examCount)}</strong>
+        </div>
+        <div className="monthly-summary-card">
+          <span>Doğru</span>
+          <strong>{formatReportNumber(report.summary.correct)}</strong>
+        </div>
+        <div className="monthly-summary-card wrong">
+          <span>Yanlış</span>
+          <strong>{formatReportNumber(report.summary.wrong)}</strong>
+        </div>
+        <div className="monthly-summary-card blank">
+          <span>Boş</span>
+          <strong>{formatReportNumber(report.summary.blank)}</strong>
         </div>
       </section>
 
-      <section className="detail-panel monthly-table-panel">
-        <div className="panel-heading"><div><span className="section-kicker">KAYIT DETAYLARI</span><h2>Bu ay çözülen denemeler</h2></div><span className="stats-period">{report.exams.length} deneme</span></div>
-        <div className="monthly-table-scroll"><table className="monthly-table monthly-exams-table">
-          <thead><tr><th>Tarih</th><th>Ders</th><th>Deneme adı</th><th>Net</th><th>Doğru</th><th>Yanlış</th><th>Boş</th></tr></thead>
-          <tbody>{report.exams.map((exam) => (
-            <tr key={exam.id}>
-              <td>{formatReportDate(exam.date)}</td><td>{exam.subject}</td>
-              <td><button type="button" className="monthly-exam-open" onClick={() => onOpenExam({ id: exam.id, subject: exam.subject, name: exam.name, dateValue: exam.date, date: formatReportDate(exam.date), correct: exam.correct, wrong: exam.wrong, blank: exam.blank, net: exam.net, createdAt: exam.createdAt })}>{exam.name}</button></td>
-              <td>{formatReportNumber(exam.net, 2)}</td><td>{exam.correct}</td><td>{exam.wrong}</td><td>{exam.blank}</td>
-            </tr>
-          ))}</tbody>
-        </table></div>
+      <section className="monthly-branch-section">
+        <div className="monthly-branch-section-heading">
+          <div>
+            <span className="section-kicker">AYLIK KAYITLAR</span>
+            <h2>Branş denemeleri</h2>
+          </div>
+          <span className="monthly-branch-total">{subjectsWithExams.reduce((sum, item) => sum + item.exams.length, 0)} deneme</span>
+        </div>
+
+        {subjectsWithExams.length > 0 ? (
+          <div className="monthly-branch-grid">
+            {subjectsWithExams.map((subject) => (
+              <article className="monthly-branch-card" key={subject.subject}>
+                <header className="monthly-branch-card-heading">
+                  <h3>{subject.subject}</h3>
+                  <span>{subject.exams.length} deneme</span>
+                </header>
+
+                <div className="monthly-table-scroll">
+                  <table className="monthly-table monthly-branch-table">
+                    <thead>
+                      <tr>
+                        <th scope="col">#</th>
+                        <th scope="col">Tarih</th>
+                        <th scope="col">Deneme</th>
+                        <th scope="col">Net</th>
+                        <th scope="col">D</th>
+                        <th scope="col">Y</th>
+                        <th scope="col">B</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {subject.exams.map((exam, index) => (
+                        <tr key={exam.id}>
+                          <td><span className="monthly-order-number">{index + 1}</span></td>
+                          <td>{formatReportDate(exam.date)}</td>
+                          <td>
+                            <button
+                              type="button"
+                              className="monthly-exam-open"
+                              onClick={() => onOpenExam({
+                                id: exam.id,
+                                subject: exam.subject,
+                                name: exam.name,
+                                dateValue: exam.date,
+                                date: formatReportDate(exam.date),
+                                correct: exam.correct,
+                                wrong: exam.wrong,
+                                blank: exam.blank,
+                                net: exam.net,
+                                createdAt: exam.createdAt,
+                              })}
+                            >
+                              {exam.name}
+                            </button>
+                          </td>
+                          <td><strong className="monthly-net-value">{formatReportNumber(exam.net, 2)}</strong></td>
+                          <td>{exam.correct}</td>
+                          <td>{exam.wrong}</td>
+                          <td>{exam.blank}</td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              </article>
+            ))}
+          </div>
+        ) : (
+          <div className="monthly-empty-archive">Bu ay henüz deneme kaydı yok.</div>
+        )}
       </section>
+
+      {subjectsWithTopics.length > 0 && (
+        <section className="monthly-difficulty-section">
+          <div className="monthly-branch-section-heading">
+            <div>
+              <span className="section-kicker">KONU ANALİZİ</span>
+              <h2>Zorlanılan konular</h2>
+            </div>
+          </div>
+
+          <div className="monthly-topic-table-grid">
+            {subjectsWithTopics.map((subject) => (
+              <article className="monthly-topic-table-card" key={subject.subject}>
+                <header className="monthly-branch-card-heading">
+                  <h3>{subject.subject}</h3>
+                  <span>{subject.topics.length} konu</span>
+                </header>
+
+                <div className="monthly-table-scroll">
+                  <table className="monthly-table monthly-topic-table">
+                    <thead>
+                      <tr>
+                        <th scope="col">Konu</th>
+                        <th scope="col">Yanlış</th>
+                        <th scope="col">Boş</th>
+                        <th scope="col">Toplam</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {subject.topics.map((topic) => (
+                        <tr key={`${subject.subject}-${topic.name}`}>
+                          <td>{topic.name}</td>
+                          <td>{topic.wrong}</td>
+                          <td>{topic.blank}</td>
+                          <td><strong>{topic.total}</strong></td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              </article>
+            ))}
+          </div>
+        </section>
+      )}
     </div>
   )
 }
-
-
 function TemporaryImageAnnotator({ image, onClose }) {
   const workspaceRef = useRef(null)
   const canvasRef = useRef(null)
