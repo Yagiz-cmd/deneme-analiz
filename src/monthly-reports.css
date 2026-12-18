@@ -701,3 +701,10 @@
     overscroll-behavior-x: contain;
   }
 }
+
+
+/* Give the right-edge blank-count cells a little more breathing room. */
+.monthly-branch-table th:last-child,
+.monthly-branch-table td:last-child { padding-right:22px; }
+.monthly-topic-table th:nth-child(3),
+.monthly-topic-table td:nth-child(3) { padding-right:16px; }

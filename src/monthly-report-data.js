@@ -36,8 +36,6 @@ function studyPeriodForDate(dateKey) {
   const [year, month, day] = String(dateKey).split('-').map(Number)
   const date = new Date(year, month - 1, day)
   const weekday = date.getDay()
-
-  // Haftalık çalışma aralığı Salı-Pazar. Pazartesi kontrol günü ayrıca gösterilir.
   if (weekday === 1) {
     return {
       key: `monday-${dateKey}`,
@@ -48,7 +46,6 @@ function studyPeriodForDate(dateKey) {
       label: `${dateLabel(dateKey)} · Pazartesi kontrol`,
     }
   }
-
   const daysUntilMonday = (8 - weekday) % 7
   const reviewMonday = shiftDate(dateKey, daysUntilMonday)
   const start = shiftDate(reviewMonday, -6)
@@ -63,12 +60,16 @@ function studyPeriodForDate(dateKey) {
   }
 }
 
+function isGeneralSubject(subject) {
+  return subject === 'AYT Genel' || subject === 'TYT Genel'
+}
+
 export function buildMonthlyReportData(exams, topicRows, monthKey) {
   if (!/^\d{4}-(0[1-9]|1[0-2])$/.test(String(monthKey))) {
     throw new Error('Rapor için geçerli bir ay seçmelisin.')
   }
 
-  const monthExams = (exams || [])
+  const rawMonthExams = (exams || [])
     .filter((exam) => String(exam.dateValue || '').startsWith(`${monthKey}-`))
     .map((exam) => ({
       id: exam.id,
@@ -80,13 +81,35 @@ export function buildMonthlyReportData(exams, topicRows, monthKey) {
       blank: numeric(exam.blank),
       net: numeric(exam.net ?? (numeric(exam.correct) - numeric(exam.wrong) / 4)),
       createdAt: exam.createdAt || '',
+      branchResults: Array.isArray(exam.branchResults) ? exam.branchResults : [],
     }))
     .sort((a, b) => String(b.date).localeCompare(String(a.date)) || String(b.createdAt).localeCompare(String(a.createdAt)))
 
-  const examIds = new Set(monthExams.map((exam) => exam.id))
+  const examIds = new Set(rawMonthExams.map((exam) => exam.id))
   const relevantTopicRows = (topicRows || []).filter((row) => examIds.has(row.exam_id))
+  const rawExamById = new Map(rawMonthExams.map((exam) => [String(exam.id), exam]))
 
-  const summary = monthExams.reduce((total, exam) => ({
+  // Genel TYT/AYT denemeleri branş raporlarına dört ayrı sanal kayıt olarak açılır.
+  // Aylık genel toplamlar ise ham deneme kaydından hesaplandığı için çift sayılmaz.
+  const reportExams = rawMonthExams.flatMap((exam) => {
+    if (!isGeneralSubject(exam.subject)) return [{ ...exam, sourceSubject: exam.subject }]
+    return exam.branchResults.map((branchResult) => ({
+      id: `${exam.id}:${branchResult.branch}`,
+      sourceExamId: exam.id,
+      date: exam.date,
+      subject: branchResult.branch,
+      sourceSubject: exam.subject,
+      branch: branchResult.branch,
+      name: exam.name,
+      correct: numeric(branchResult.correct),
+      wrong: numeric(branchResult.wrong),
+      blank: numeric(branchResult.blank),
+      net: numeric(branchResult.net ?? (numeric(branchResult.correct) - numeric(branchResult.wrong) / 4)),
+      createdAt: exam.createdAt,
+    }))
+  })
+
+  const summary = rawMonthExams.reduce((total, exam) => ({
     examCount: total.examCount + 1,
     correct: total.correct + exam.correct,
     wrong: total.wrong + exam.wrong,
@@ -94,16 +117,21 @@ export function buildMonthlyReportData(exams, topicRows, monthKey) {
   }), { examCount: 0, correct: 0, wrong: 0, blank: 0 })
 
   const subjectStats = REPORT_SUBJECTS.map((subject) => {
-    const subjectExams = monthExams.filter((exam) => exam.subject === subject)
-    const subjectExamIds = new Set(subjectExams.map((exam) => exam.id))
+    const subjectExams = reportExams.filter((exam) => exam.subject === subject)
+    const subjectRawExamIds = new Set(subjectExams.map((exam) => String(exam.sourceExamId || exam.id)))
     const topicMap = new Map()
 
     relevantTopicRows
-      .filter((row) => subjectExamIds.has(row.exam_id))
+      .filter((row) => subjectRawExamIds.has(String(row.exam_id)))
       .forEach((row) => {
+        const rawExam = rawExamById.get(String(row.exam_id))
+        const rowBranch = String(row.branch || '')
+        if (rawExam && isGeneralSubject(rawExam.subject) && rowBranch !== subject) return
+        if (rowBranch && rowBranch !== subject) return
+        if (rawExam && isGeneralSubject(rawExam.subject) && !rowBranch) return
         const name = String(row.topic_name || '').trim()
         if (!name) return
-        const key = name.toLocaleLowerCase('tr-TR')
+        const key = name.toLowerCase()
         const existing = topicMap.get(key) || { name, wrong: 0, blank: 0 }
         existing.wrong += numeric(row.wrong_count)
         existing.blank += numeric(row.blank_count)
@@ -127,7 +155,7 @@ export function buildMonthlyReportData(exams, topicRows, monthKey) {
   })
 
   const weeklyMap = new Map()
-  monthExams.forEach((exam) => {
+  rawMonthExams.forEach((exam) => {
     const period = studyPeriodForDate(exam.date)
     const current = weeklyMap.get(period.key) || {
       key: period.key,
@@ -153,9 +181,7 @@ export function buildMonthlyReportData(exams, topicRows, monthKey) {
   ))
   let previousStudyPeriod = null
   const weeklyTrend = orderedPeriods.map((period) => {
-    if (period.periodType === 'monday') {
-      return { ...period, change: null }
-    }
+    if (period.periodType === 'monday') return { ...period, change: null }
     const previous = previousStudyPeriod
     previousStudyPeriod = period
     return {
@@ -170,15 +196,15 @@ export function buildMonthlyReportData(exams, topicRows, monthKey) {
   })
 
   return {
-    version: 1,
+    version: 2,
     monthKey,
     monthLabel: monthLabel(monthKey),
     generatedAt: new Date().toISOString(),
     summary,
     subjects: subjectStats,
     weeklyTrend,
-    exams: monthExams,
-    weeklyNote: 'Haftalık karşılaştırma Salı-Pazar çalışma dönemlerini esas alır. Pazartesi günündeki kayıtlar ayrıca kontrol günü olarak gösterilir. Pazartesi kayıtları aylık toplamların içindedir.',
+    exams: reportExams,
+    weeklyNote: 'Genel TYT/AYT denemeleri branş performansında ayrı branş sonuçlarıyla gösterilir. Aylık genel toplamlar her denemeyi yalnızca bir kez sayar. Haftalık karşılaştırma Salı-Pazar çalışma dönemlerini esas alır; Pazartesi kayıtları ayrıca kontrol günü olarak gösterilir.',
   }
 }
 

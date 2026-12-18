@@ -151,12 +151,6 @@ function DailyActivityDayCard({ day, contentHtml, adminToken, saving, onSave, on
   const [dirty, setDirty] = useState(false)
   const [formatError, setFormatError] = useState('')
 
-  useEffect(() => {
-    setDirty(false)
-    setFormatError('')
-    savedRangeRef.current = null
-  }, [day.dateKey, contentHtml])
-
   const markDirty = () => {
     setDirty(true)
     onDirty(day.dateKey, true)
@@ -488,7 +482,7 @@ export default function DailyActivitiesPlanner({ adminToken }) {
         <div className="daily-days-grid">
           {week.dates.map((day) => (
             <DailyActivityDayCard
-              key={day.dateKey}
+              key={`${day.dateKey}:${records[day.dateKey]?.content_html || ''}`}
               day={day}
               contentHtml={records[day.dateKey]?.content_html || ''}
               adminToken={adminToken}

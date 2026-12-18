@@ -15,6 +15,8 @@ const allowedSubjects = new Set([
   'TYT Türkçe',
   'TYT Fen',
   'TYT Sosyal',
+  'AYT Genel',
+  'TYT Genel',
 ])
 
 const encoder = new TextEncoder()
@@ -151,6 +153,50 @@ function createAdminClient(projectUrl: string, serviceKey: string) {
 
 type AdminClient = ReturnType<typeof createAdminClient>
 
+type TopicCatalogInput = { exam_type: string; branch: string; name: string }
+
+async function upsertAndResolveTopicIds(adminClient: AdminClient, inputRows: TopicCatalogInput[]) {
+  const uniqueRows = new Map<string, TopicCatalogInput & { normalized_name: string }>()
+  for (const row of inputRows) {
+    const name = String(row.name || '').trim()
+    if (!name || !row.branch || !['AYT', 'TYT'].includes(row.exam_type)) continue
+    const normalized_name = name.toLowerCase()
+    uniqueRows.set(`${row.exam_type}::${row.branch}::${normalized_name}`, {
+      exam_type: row.exam_type, branch: row.branch, name, normalized_name,
+    })
+  }
+  if (!uniqueRows.size) return new Map<string, string>()
+
+  const payload = [...uniqueRows.values()]
+  const { error: upsertError } = await adminClient.from('da_topics')
+    .upsert(payload, { onConflict: 'exam_type,branch,normalized_name', ignoreDuplicates: true })
+  if (upsertError) throw new Error(`Konu havuzu güncellenemedi: ${upsertError.message}`)
+
+  const ids = new Map<string, string>()
+  const branches = [...new Set(payload.map((row) => row.branch))]
+  const resolvedIds: string[] = []
+  for (const branch of branches) {
+    const names = payload.filter((row) => row.branch === branch).map((row) => row.normalized_name)
+    const { data, error } = await adminClient.from('da_topics')
+      .select('id, exam_type, branch, normalized_name')
+      .eq('exam_type', payload.find((row) => row.branch === branch)?.exam_type)
+      .eq('branch', branch)
+      .in('normalized_name', names)
+    if (error) throw new Error(`Konu kimlikleri okunamadı: ${error.message}`)
+    for (const row of data || []) {
+      ids.set(`${row.exam_type}::${row.branch}::${row.normalized_name}`, String(row.id))
+      resolvedIds.push(String(row.id))
+    }
+  }
+  if (resolvedIds.length) {
+    const { error } = await adminClient.from('da_topics')
+      .update({ is_active: true, updated_at: new Date().toISOString() })
+      .in('id', resolvedIds)
+    if (error) throw new Error(`Konu havuzu kaydı etkinleştirilemedi: ${error.message}`)
+  }
+  return ids
+}
+
 async function createExam(adminClient: AdminClient, body: Record<string, unknown>) {
   const examInput = body.exam as Record<string, unknown> | undefined
   if (!examInput || typeof examInput !== 'object') {
@@ -188,22 +234,54 @@ async function createExam(adminClient: AdminClient, body: Record<string, unknown
     return jsonResponse({ ok: false, error: 'Bir denemeye en fazla 100 konu ve 150 soru kaydı eklenebilir.' }, 400)
   }
 
-  const topicsByKey = new Map<string, { topic_name: string; wrong_count: number; blank_count: number }>()
+  const examType = subject.startsWith('AYT') ? 'AYT' : 'TYT'
+  const isGeneral = subject === 'AYT Genel' || subject === 'TYT Genel'
+  const branchChoices = examType === 'AYT'
+    ? ['AYT Matematik', 'AYT Fizik', 'AYT Kimya', 'AYT Biyoloji']
+    : ['TYT Matematik', 'TYT Türkçe', 'TYT Fen', 'TYT Sosyal']
+
+  let branchResults: Array<Record<string, unknown>> = []
+  if (isGeneral) {
+    const rawBranchResults = Array.isArray(examInput.branch_results) ? examInput.branch_results : []
+    try {
+      branchResults = rawBranchResults.map((raw) => {
+        const row = raw as Record<string, unknown>
+        const branch = String(row.branch ?? '')
+        if (!branchChoices.includes(branch)) throw new Error('Genel denemede geçersiz bir branş var.')
+        const correct_count = parseNonNegativeInteger(row.correct_count, `${branch} doğru sayısı`)
+        const wrong_count = parseNonNegativeInteger(row.wrong_count, `${branch} yanlış sayısı`)
+        const blank_count = parseNonNegativeInteger(row.blank_count, `${branch} boş sayısı`)
+        return { branch, correct_count, wrong_count, blank_count }
+      })
+      if (branchResults.length !== branchChoices.length || new Set(branchResults.map((row) => row.branch)).size !== branchChoices.length) {
+        throw new Error('Genel deneme için her branşın doğru, yanlış ve boş sayısını ayrı ayrı girmelisin.')
+      }
+      correctCount = branchResults.reduce((sum, row) => sum + Number(row.correct_count), 0)
+      wrongCount = branchResults.reduce((sum, row) => sum + Number(row.wrong_count), 0)
+      blankCount = branchResults.reduce((sum, row) => sum + Number(row.blank_count), 0)
+    } catch (error) {
+      return jsonResponse({ ok: false, error: error instanceof Error ? error.message : 'Branş sonuçları geçersiz.' }, 400)
+    }
+  }
+
+  const topicsByKey = new Map<string, { topic_name: string; branch: string; wrong_count: number; blank_count: number }>()
   try {
     for (const rawTopic of rawTopics) {
       const topic = rawTopic as Record<string, unknown>
       const topicName = String(topic.topic_name ?? '').trim()
       if (!topicName) continue
       if (topicName.length > 120) throw new Error('Konu adı en fazla 120 karakter olabilir.')
+      const branch = isGeneral ? String(topic.branch ?? '') : subject
+      if (!branchChoices.includes(branch)) throw new Error('Her konu için geçerli bir branş seçmelisin.')
       const topicWrong = parseNonNegativeInteger(topic.wrong_count ?? 0, 'Konu yanlış sayısı')
       const topicBlank = parseNonNegativeInteger(topic.blank_count ?? 0, 'Konu boş sayısı')
-      const key = topicName.toLocaleLowerCase('tr-TR')
+      const key = `${branch}::${topicName.toLowerCase()}`
       const current = topicsByKey.get(key)
       if (current) {
         current.wrong_count += topicWrong
         current.blank_count += topicBlank
       } else {
-        topicsByKey.set(key, { topic_name: topicName, wrong_count: topicWrong, blank_count: topicBlank })
+        topicsByKey.set(key, { topic_name: topicName, branch, wrong_count: topicWrong, blank_count: topicBlank })
       }
     }
   } catch (error) {
@@ -224,6 +302,8 @@ async function createExam(adminClient: AdminClient, body: Record<string, unknown
       if (questionNumber === 0) throw new Error('Soru numarası 1 veya daha büyük olmalı.')
 
       const topicName = String(question.topic_name ?? '').trim()
+      const branch = isGeneral ? String(question.branch ?? '') : subject
+      if (!branchChoices.includes(branch)) throw new Error('Her soru için geçerli bir branş seçmelisin.')
       const errorType = String(question.error_type ?? '').trim()
       const note = String(question.note ?? '').trim()
       const correctOption = String(question.correct_option ?? '').trim().toUpperCase()
@@ -238,6 +318,8 @@ async function createExam(adminClient: AdminClient, body: Record<string, unknown
 
       questionRows.push({
         client_ref: clientRef,
+        exam_type: examType,
+        branch,
         question_number: questionNumber,
         topic_name: topicName,
         status,
@@ -271,19 +353,61 @@ async function createExam(adminClient: AdminClient, body: Record<string, unknown
     return jsonResponse({ ok: false, error: examInsertError?.message || 'Deneme ana kaydı oluşturulamadı.' }, 500)
   }
 
+  if (branchResults.length > 0) {
+    const { error: branchInsertError } = await adminClient.from('da_exam_branch_results').insert(
+      branchResults.map((row) => ({ ...row, exam_id: examRow.id })),
+    )
+    if (branchInsertError) {
+      console.error('da_exam_branch_results insert error:', branchInsertError)
+      await adminClient.from('da_exams').delete().eq('id', examRow.id)
+      return jsonResponse({ ok: false, error: `Genel deneme branş sonuçları kaydedilemedi: ${branchInsertError.message}` }, 500)
+    }
+  }
+
   const topicRows = [...topicsByKey.values()].map((topic) => ({ ...topic, exam_id: examRow.id }))
+  let insertedTopicRows: Array<{ id: string; topic_name: string; branch: string }> = []
   if (topicRows.length > 0) {
-    const { error: topicInsertError } = await adminClient.from('da_topic_results').insert(topicRows)
-    if (topicInsertError) {
+    const { data, error: topicInsertError } = await adminClient.from('da_topic_results')
+      .insert(topicRows).select('id, topic_name, branch')
+    if (topicInsertError || !data) {
       console.error('da_topic_results insert error:', topicInsertError)
       await adminClient.from('da_exams').delete().eq('id', examRow.id)
-      return jsonResponse({ ok: false, error: `Konu kayıtları kaydedilemedi: ${topicInsertError.message}` }, 500)
+      return jsonResponse({ ok: false, error: `Konu kayıtları kaydedilemedi: ${topicInsertError?.message || 'Kayıt kimlikleri alınamadı.'}` }, 500)
+    }
+    insertedTopicRows = data
+  }
+
+  let topicIds = new Map<string, string>()
+  try {
+    topicIds = await upsertAndResolveTopicIds(adminClient, [
+      ...topicRows.map((row) => ({ exam_type: examType, branch: row.branch, name: row.topic_name })),
+      ...questionRows.map((row) => ({ exam_type: examType, branch: String(row.branch), name: String(row.topic_name || '') })),
+    ])
+  } catch (catalogError) {
+    console.error('Topic catalog save error:', catalogError)
+    await adminClient.from('da_exams').delete().eq('id', examRow.id)
+    return jsonResponse({ ok: false, error: catalogError instanceof Error ? catalogError.message : 'Konu havuzu kaydedilemedi.' }, 500)
+  }
+
+  for (const row of insertedTopicRows) {
+    const topicId = topicIds.get(`${examType}::${row.branch}::${row.topic_name.toLowerCase()}`)
+    if (topicId) {
+      const { error } = await adminClient.from('da_topic_results').update({ topic_id: topicId }).eq('id', row.id)
+      if (error) console.error('Topic result catalog link warning:', error)
     }
   }
 
   let insertedQuestionRefs: Array<{ id: string; client_ref: string; question_number: number | null }> = []
   if (questionRows.length > 0) {
-    const rowsWithExam = questionRows.map((question) => ({ ...question, exam_id: examRow.id }))
+    const rowsWithExam = questionRows.map((question) => {
+      const branch = String(question.branch || '')
+      const name = String(question.topic_name || '').trim()
+      return {
+        ...question,
+        exam_id: examRow.id,
+        topic_id: name ? topicIds.get(`${examType}::${branch}::${name.toLowerCase()}`) || null : null,
+      }
+    })
     const { data: insertedRows, error: questionInsertError } = await adminClient
       .from('da_questions')
       .insert(rowsWithExam)
@@ -305,6 +429,216 @@ async function createExam(adminClient: AdminClient, body: Record<string, unknown
   })
 }
 
+async function classifyLegacyQuestion(adminClient: AdminClient, body: Record<string, unknown>) {
+  const questionId = String(body.question_id ?? '')
+  const examType = String(body.exam_type ?? '')
+  const branch = String(body.branch ?? '')
+  if (!UUID_PATTERN.test(questionId)) return jsonResponse({ ok: false, error: 'Soru kimliği geçersiz.' }, 400)
+  const allowedBranches = examType === 'AYT'
+    ? ['AYT Matematik', 'AYT Fizik', 'AYT Kimya', 'AYT Biyoloji']
+    : examType === 'TYT'
+      ? ['TYT Matematik', 'TYT Türkçe', 'TYT Fen', 'TYT Sosyal']
+      : []
+  if (!allowedBranches.includes(branch)) return jsonResponse({ ok: false, error: 'Seçilen sınav türü ve branş eşleşmiyor.' }, 400)
+
+  const { data: question, error: questionError } = await adminClient.from('da_questions')
+    .select('id, exam_id, topic_name, exam_type, branch').eq('id', questionId).maybeSingle()
+  if (questionError || !question) return jsonResponse({ ok: false, error: 'Soru kaydı bulunamadı.' }, 404)
+  if (question.exam_type && question.branch) return jsonResponse({ ok: false, error: 'Bu soru zaten sınıflandırılmış.' }, 409)
+
+  if (question.exam_id) {
+    const { data: exam, error: examError } = await adminClient.from('da_exams')
+      .select('subject').eq('id', question.exam_id).maybeSingle()
+    if (examError || !exam) return jsonResponse({ ok: false, error: 'Sorunun bağlı olduğu deneme bulunamadı.' }, 404)
+    const subject = String(exam.subject || '')
+    if (!subject.startsWith(examType)) return jsonResponse({ ok: false, error: 'Seçilen sınav türü, sorunun bağlı olduğu denemeyle uyuşmuyor.' }, 400)
+    if (!['AYT Genel', 'TYT Genel'].includes(subject) && subject !== branch) {
+      return jsonResponse({ ok: false, error: 'Branş, sorunun bağlı olduğu denemeyle uyuşmuyor.' }, 400)
+    }
+  }
+
+  let topicId: string | null = null
+  const topicName = String(question.topic_name || '').trim()
+  if (topicName) {
+    try {
+      const ids = await upsertAndResolveTopicIds(adminClient, [{ exam_type: examType, branch, name: topicName }])
+      topicId = ids.get(`${examType}::${branch}::${topicName.toLowerCase()}`) || null
+    } catch (catalogError) {
+      return jsonResponse({ ok: false, error: catalogError instanceof Error ? catalogError.message : 'Konu havuzu kaydedilemedi.' }, 500)
+    }
+  }
+
+  const { data, error } = await adminClient.from('da_questions')
+    .update({ exam_type: examType, branch, topic_id: topicId })
+    .eq('id', questionId)
+    .select('id, exam_id, exam_type, branch, topic_id')
+    .single()
+  if (error || !data) return jsonResponse({ ok: false, error: `Soru sınıflandırılamadı: ${error?.message || 'Kayıt okunamadı.'}` }, 500)
+  return jsonResponse({ ok: true, question: data })
+}
+
+async function classifyLegacyTopicResult(adminClient: AdminClient, body: Record<string, unknown>) {
+  const topicResultId = String(body.topic_result_id ?? '')
+  const branch = String(body.branch ?? '')
+  if (!UUID_PATTERN.test(topicResultId)) return jsonResponse({ ok: false, error: 'Konu sonucu kimliği geçersiz.' }, 400)
+
+  const { data: topicResult, error: topicResultError } = await adminClient.from('da_topic_results')
+    .select('id, exam_id, topic_name, branch').eq('id', topicResultId).maybeSingle()
+  if (topicResultError || !topicResult) return jsonResponse({ ok: false, error: 'Konu sonucu bulunamadı.' }, 404)
+  if (topicResult.branch) return jsonResponse({ ok: false, error: 'Bu konu sonucu zaten branşa bağlanmış.' }, 409)
+
+  const { data: exam, error: examError } = await adminClient.from('da_exams')
+    .select('subject').eq('id', topicResult.exam_id).maybeSingle()
+  if (examError || !exam) return jsonResponse({ ok: false, error: 'Konu sonucunun bağlı olduğu deneme bulunamadı.' }, 404)
+  const subject = String(exam.subject || '')
+  const examType = subject.startsWith('AYT') ? 'AYT' : subject.startsWith('TYT') ? 'TYT' : ''
+  const allowedBranches = examType === 'AYT'
+    ? ['AYT Matematik', 'AYT Fizik', 'AYT Kimya', 'AYT Biyoloji']
+    : examType === 'TYT'
+      ? ['TYT Matematik', 'TYT Türkçe', 'TYT Fen', 'TYT Sosyal']
+      : []
+  if (!['AYT Genel', 'TYT Genel'].includes(subject) || !allowedBranches.includes(branch)) {
+    return jsonResponse({ ok: false, error: 'Yalnızca branşı eksik genel deneme konu kayıtları bu yolla sınıflandırılabilir.' }, 400)
+  }
+
+  let topicId: string | null = null
+  const topicName = String(topicResult.topic_name || '').trim()
+  if (topicName) {
+    try {
+      const ids = await upsertAndResolveTopicIds(adminClient, [{ exam_type: examType, branch, name: topicName }])
+      topicId = ids.get(`${examType}::${branch}::${topicName.toLowerCase()}`) || null
+    } catch (catalogError) {
+      return jsonResponse({ ok: false, error: catalogError instanceof Error ? catalogError.message : 'Konu havuzu kaydedilemedi.' }, 500)
+    }
+  }
+
+  const { data, error } = await adminClient.from('da_topic_results')
+    .update({ branch, topic_id: topicId }).eq('id', topicResultId)
+    .select('id, branch, topic_id').single()
+  if (error || !data) return jsonResponse({ ok: false, error: `Konu sonucu sınıflandırılamadı: ${error?.message || 'Kayıt okunamadı.'}` }, 500)
+  return jsonResponse({ ok: true, topic_result: data })
+}
+
+async function manageTopic(adminClient: AdminClient, body: Record<string, unknown>) {
+  const mode = String(body.mode ?? '')
+  const topicId = String(body.topic_id ?? '')
+  const targetTopicId = body.target_topic_id ? String(body.target_topic_id) : null
+  const newName = body.new_name === undefined ? null : String(body.new_name).trim()
+  if (!UUID_PATTERN.test(topicId)) return jsonResponse({ ok: false, error: 'Konu kimliği geçersiz.' }, 400)
+  if (targetTopicId && !UUID_PATTERN.test(targetTopicId)) return jsonResponse({ ok: false, error: 'Hedef konu kimliği geçersiz.' }, 400)
+  if (!['rename', 'archive', 'merge'].includes(mode)) return jsonResponse({ ok: false, error: 'Konu işlemi geçersiz.' }, 400)
+  try {
+    const { data, error } = await adminClient.rpc('da_manage_topic', {
+      p_mode: mode,
+      p_topic_id: topicId,
+      p_target_topic_id: targetTopicId,
+      p_new_name: newName,
+    })
+    if (error) throw error
+    return jsonResponse({ ok: true, result: data })
+  } catch (error) {
+    return jsonResponse({ ok: false, error: error instanceof Error ? error.message : 'Konu işlemi tamamlanamadı.' }, 400)
+  }
+}
+
+function validIsoDateTime(value: unknown) {
+  if (typeof value !== 'string' || !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,3})?Z$/.test(value)) return false
+  return !Number.isNaN(Date.parse(value))
+}
+
+async function previewQuestionImageCleanup(adminClient: AdminClient, body: Record<string, unknown>) {
+  const startAt = body.start_at === undefined || body.start_at === null || body.start_at === '' ? null : String(body.start_at)
+  const endAt = body.end_at === undefined || body.end_at === null || body.end_at === '' ? null : String(body.end_at)
+  if (startAt && !validIsoDateTime(startAt)) return jsonResponse({ ok: false, error: 'Başlangıç zamanı geçersiz.' }, 400)
+  if (endAt && !validIsoDateTime(endAt)) return jsonResponse({ ok: false, error: 'Bitiş zamanı geçersiz.' }, 400)
+  if (startAt && endAt && Date.parse(startAt) >= Date.parse(endAt)) return jsonResponse({ ok: false, error: 'Başlangıç tarihi bitiş tarihinden önce olmalı.' }, 400)
+
+  let countQuery = adminClient.from('da_question_images').select('id', { count: 'exact', head: true })
+  let sampleQuery = adminClient.from('da_question_images')
+    .select('id, question_id, storage_path, original_name, mime_type, size_bytes, created_at')
+    .order('created_at', { ascending: true }).limit(60)
+  let earliestQuery = adminClient.from('da_question_images').select('created_at').order('created_at', { ascending: true }).limit(1).maybeSingle()
+  let latestQuery = adminClient.from('da_question_images').select('created_at').order('created_at', { ascending: false }).limit(1).maybeSingle()
+  if (startAt) {
+    countQuery = countQuery.gte('created_at', startAt)
+    sampleQuery = sampleQuery.gte('created_at', startAt)
+    earliestQuery = earliestQuery.gte('created_at', startAt)
+    latestQuery = latestQuery.gte('created_at', startAt)
+  }
+  if (endAt) {
+    countQuery = countQuery.lt('created_at', endAt)
+    sampleQuery = sampleQuery.lt('created_at', endAt)
+    earliestQuery = earliestQuery.lt('created_at', endAt)
+    latestQuery = latestQuery.lt('created_at', endAt)
+  }
+  const [countResult, sampleResult, earliestResult, latestResult] = await Promise.all([
+    countQuery, sampleQuery, earliestQuery, latestQuery,
+  ])
+  if (countResult.error || sampleResult.error || earliestResult.error || latestResult.error) {
+    const error = countResult.error || sampleResult.error || earliestResult.error || latestResult.error
+    return jsonResponse({ ok: false, error: `Fotoğraf önizlemesi alınamadı: ${error.message}` }, 500)
+  }
+  const sampleRows = sampleResult.data || []
+  const questionIds = [...new Set(sampleRows.map((row) => row.question_id))]
+  const questionById = new Map<string, Record<string, unknown>>()
+  for (let offset = 0; offset < questionIds.length; offset += 200) {
+    const ids = questionIds.slice(offset, offset + 200)
+    const { data, error } = await adminClient.from('da_questions')
+      .select('id, exam_id, question_number, topic_name').in('id', ids)
+    if (error) return jsonResponse({ ok: false, error: `Fotoğraf soru bilgileri okunamadı: ${error.message}` }, 500)
+    for (const item of data || []) questionById.set(String(item.id), item)
+  }
+  const sample = sampleRows.map((row) => ({
+    id: row.id, question_id: row.question_id, storage_path: row.storage_path,
+    original_name: row.original_name, mime_type: row.mime_type, size_bytes: row.size_bytes,
+    created_at: row.created_at, question: questionById.get(String(row.question_id)) || null,
+  }))
+  return jsonResponse({
+    ok: true,
+    min_created_at: earliestResult.data?.created_at || null,
+    max_created_at: latestResult.data?.created_at || null,
+    count: Number(countResult.count || 0),
+    sample,
+  })
+}
+
+async function deleteQuestionImagesByUploadDate(adminClient: AdminClient, body: Record<string, unknown>) {
+  const startAt = String(body.start_at ?? '')
+  const endAt = String(body.end_at ?? '')
+  const confirmation = String(body.confirmation ?? '')
+  let expectedCount: number
+  try { expectedCount = parseNonNegativeInteger(body.expected_count, 'Beklenen fotoğraf sayısı', 1000000) }
+  catch (error) { return jsonResponse({ ok: false, error: error instanceof Error ? error.message : 'Fotoğraf sayısı geçersiz.' }, 400) }
+  if (!validIsoDateTime(startAt) || !validIsoDateTime(endAt) || Date.parse(startAt) >= Date.parse(endAt)) {
+    return jsonResponse({ ok: false, error: 'Geçerli bir başlangıç ve bitiş tarihi seçmelisin.' }, 400)
+  }
+  if (confirmation !== 'GÖRSELLERİ SİL') return jsonResponse({ ok: false, error: 'Silme onayı doğrulanamadı.' }, 400)
+
+  const rows: Array<{ id: string; storage_path: string }> = []
+  for (let offset = 0; ; offset += 500) {
+    const { data, error } = await adminClient.from('da_question_images')
+      .select('id, storage_path').gte('created_at', startAt).lt('created_at', endAt)
+      .order('created_at', { ascending: true }).range(offset, offset + 499)
+    if (error) return jsonResponse({ ok: false, error: `Silinecek fotoğraflar yeniden doğrulanamadı: ${error.message}` }, 500)
+    rows.push(...(data || []))
+    if ((data || []).length < 500) break
+  }
+  if (rows.length !== expectedCount) {
+    return jsonResponse({ ok: false, error: `Fotoğraf sayısı değişmiş. Önizlemede ${expectedCount}, şimdi ${rows.length} kayıt bulundu. Yeniden önizleme yapmalısın.` }, 409)
+  }
+  if (!rows.length) return jsonResponse({ ok: true, deleted_images: 0 })
+
+  try { await removeStorageFiles(adminClient, rows.map((row) => row.storage_path)) }
+  catch (error) { return jsonResponse({ ok: false, error: `Storage fotoğrafları silinemedi: ${error instanceof Error ? error.message : 'Bilinmeyen hata'}` }, 500) }
+
+  for (let offset = 0; offset < rows.length; offset += 200) {
+    const ids = rows.slice(offset, offset + 200).map((row) => row.id)
+    const { error } = await adminClient.from('da_question_images').delete().in('id', ids)
+    if (error) return jsonResponse({ ok: false, error: `Fotoğraflar Storage alanından silindi ancak metadata kaydı temizlenemedi: ${error.message}` }, 500)
+  }
+  return jsonResponse({ ok: true, deleted_images: rows.length, note: 'Yalnızca da_question_images satırları ve Storage dosyaları silindi; sınav, soru ve konu kayıtlarına dokunulmadı.' })
+}
+
 const IMAGE_BUCKET = 'da-question-images'
 const MAX_DIRECT_IMAGE_BYTES = 2 * 1024 * 1024
 const ALLOWED_IMAGE_TYPES = new Set(['image/jpeg', 'image/png', 'image/webp'])
@@ -317,12 +651,37 @@ async function updateExam(adminClient: AdminClient, body: Record<string, unknown
   if (!UUID_PATTERN.test(examId)) return jsonResponse({ ok: false, error: 'Deneme kimliği geçersiz.' }, 400)
   if (!examInput || typeof examInput !== 'object') return jsonResponse({ ok: false, error: 'Deneme bilgileri eksik.' }, 400)
 
+  const { data: existingExam, error: existingExamError } = await adminClient.from('da_exams')
+    .select('id, subject').eq('id', examId).single()
+  if (existingExamError || !existingExam) return jsonResponse({ ok: false, error: 'Deneme kaydı bulunamadı.' }, 404)
+
   const subject = String(examInput.subject ?? '')
   const title = String(examInput.title ?? '').trim()
   const examDate = String(examInput.exam_date ?? '')
   if (!allowedSubjects.has(subject)) return jsonResponse({ ok: false, error: 'Geçerli bir ders seçmelisin.' }, 400)
   if (!title || title.length > 120) return jsonResponse({ ok: false, error: 'Deneme adı 1–120 karakter arasında olmalı.' }, 400)
   if (!isValidDate(examDate)) return jsonResponse({ ok: false, error: 'Geçerli bir deneme tarihi seçmelisin.' }, 400)
+
+  const examType = subject.startsWith('AYT') ? 'AYT' : 'TYT'
+  const isGeneral = subject === 'AYT Genel' || subject === 'TYT Genel'
+  const branches = examType === 'AYT'
+    ? ['AYT Matematik', 'AYT Fizik', 'AYT Kimya', 'AYT Biyoloji']
+    : ['TYT Matematik', 'TYT Türkçe', 'TYT Fen', 'TYT Sosyal']
+  if (String(existingExam.subject || '') !== subject) {
+    const [questionCountResult, topicCountResult, branchCountResult] = await Promise.all([
+      adminClient.from('da_questions').select('id', { count: 'exact', head: true }).eq('exam_id', examId),
+      adminClient.from('da_topic_results').select('id', { count: 'exact', head: true }).eq('exam_id', examId),
+      adminClient.from('da_exam_branch_results').select('id', { count: 'exact', head: true }).eq('exam_id', examId),
+    ])
+    if (questionCountResult.error || topicCountResult.error || branchCountResult.error) {
+      return jsonResponse({ ok: false, error: 'Ders değişikliği öncesinde bağlı soru, konu ve branş kayıtları doğrulanamadı.' }, 500)
+    }
+    const hasLinkedRows = [questionCountResult.count, topicCountResult.count, branchCountResult.count]
+      .some((count) => Number(count || 0) > 0)
+    if (hasLinkedRows) {
+      return jsonResponse({ ok: false, error: 'Bu denemeye bağlı soru, konu veya branş sonuçları bulunduğu için dersi değiştiremezsin. Kayıtların yanlış branşa taşınmasını önlemek için yalnızca deneme adı, tarih ve sayıları düzenlenebilir.' }, 400)
+    }
+  }
 
   let correctCount: number
   let wrongCount: number
@@ -335,9 +694,35 @@ async function updateExam(adminClient: AdminClient, body: Record<string, unknown
     return jsonResponse({ ok: false, error: error instanceof Error ? error.message : 'Soru sayıları geçersiz.' }, 400)
   }
 
+  let branchResults: Array<{ branch: string; correct_count: number; wrong_count: number; blank_count: number }> = []
+  if (isGeneral) {
+    const rawBranchResults = Array.isArray(examInput.branch_results) ? examInput.branch_results : []
+    try {
+      branchResults = rawBranchResults.map((raw) => {
+        const row = raw as Record<string, unknown>
+        const branch = String(row.branch ?? '')
+        if (!branches.includes(branch)) throw new Error('Genel denemede geçersiz branş var.')
+        return {
+          branch,
+          correct_count: parseNonNegativeInteger(row.correct_count, `${branch} doğru sayısı`),
+          wrong_count: parseNonNegativeInteger(row.wrong_count, `${branch} yanlış sayısı`),
+          blank_count: parseNonNegativeInteger(row.blank_count, `${branch} boş sayısı`),
+        }
+      })
+      if (branchResults.length !== branches.length || new Set(branchResults.map((item) => item.branch)).size !== branches.length) {
+        throw new Error('Genel deneme için dört branşın sonuçlarını ayrı ayrı girmelisin.')
+      }
+      correctCount = branchResults.reduce((sum, item) => sum + item.correct_count, 0)
+      wrongCount = branchResults.reduce((sum, item) => sum + item.wrong_count, 0)
+      blankCount = branchResults.reduce((sum, item) => sum + item.blank_count, 0)
+    } catch (error) {
+      return jsonResponse({ ok: false, error: error instanceof Error ? error.message : 'Branş sonuçları geçersiz.' }, 400)
+    }
+  }
+
   const rawTopics = Array.isArray(body.topics) ? body.topics : []
   if (rawTopics.length > 100) return jsonResponse({ ok: false, error: 'Bir denemeye en fazla 100 konu eklenebilir.' }, 400)
-  const topicRows: Array<{ id: string | null; topic_name: string; wrong_count: number; blank_count: number }> = []
+  const topicRows: Array<{ id: string | null; topic_name: string; branch: string; wrong_count: number; blank_count: number }> = []
   const topicNames = new Set<string>()
   try {
     for (const rawTopic of rawTopics) {
@@ -345,20 +730,26 @@ async function updateExam(adminClient: AdminClient, body: Record<string, unknown
       const topicName = String(topic.topic_name ?? '').trim()
       if (!topicName) continue
       if (topicName.length > 120) throw new Error('Konu adı en fazla 120 karakter olabilir.')
+      const branch = isGeneral ? String(topic.branch ?? '') : subject
+      if (!branches.includes(branch)) throw new Error('Her konu için geçerli branş seçmelisin.')
       const topicId = topic.id === null || topic.id === undefined || topic.id === '' ? null : String(topic.id)
       if (topicId && !UUID_PATTERN.test(topicId)) throw new Error('Konu kimliği geçersiz.')
-      const topicWrong = parseNonNegativeInteger(topic.wrong_count ?? 0, 'Konu yanlış sayısı')
-      const topicBlank = parseNonNegativeInteger(topic.blank_count ?? 0, 'Konu boş sayısı')
-      const key = topicName.toLocaleLowerCase('tr-TR')
-      if (topicNames.has(key)) throw new Error('Aynı konu adını birden fazla kez ekleyemezsin.')
+      const key = `${branch}::${topicName.toLowerCase()}`
+      if (topicNames.has(key)) throw new Error('Aynı branşta aynı konu birden fazla kez eklenemez.')
       topicNames.add(key)
-      topicRows.push({ id: topicId, topic_name: topicName, wrong_count: topicWrong, blank_count: topicBlank })
+      topicRows.push({
+        id: topicId,
+        topic_name: topicName,
+        branch,
+        wrong_count: parseNonNegativeInteger(topic.wrong_count ?? 0, 'Konu yanlış sayısı'),
+        blank_count: parseNonNegativeInteger(topic.blank_count ?? 0, 'Konu boş sayısı'),
+      })
     }
   } catch (error) {
     return jsonResponse({ ok: false, error: error instanceof Error ? error.message : 'Konu bilgileri geçersiz.' }, 400)
   }
 
-  const { error: updateError } = await adminClient.rpc('da_update_exam_with_topics', {
+  const { error: updateError } = await adminClient.rpc('da_update_exam_with_topics_v2', {
     p_exam_id: examId,
     p_subject: subject,
     p_title: title,
@@ -368,10 +759,29 @@ async function updateExam(adminClient: AdminClient, body: Record<string, unknown
     p_blank_count: blankCount,
     p_notes: String(examInput.notes ?? '').trim().slice(0, 4000),
     p_topics: topicRows,
+    p_branch_results: branchResults,
   })
   if (updateError) {
     console.error('da_update_exam_with_topics error:', updateError)
     return jsonResponse({ ok: false, error: `Deneme güncellenemedi: ${updateError.message}` }, 500)
+  }
+
+
+  try {
+    const topicIds = await upsertAndResolveTopicIds(adminClient, topicRows.map((row) => ({ exam_type: examType, branch: row.branch, name: row.topic_name })))
+    const { data: savedTopicRows, error: savedTopicsError } = await adminClient.from('da_topic_results')
+      .select('id, topic_name, branch').eq('exam_id', examId)
+    if (savedTopicsError) throw savedTopicsError
+    for (const row of savedTopicRows || []) {
+      const matching = topicRows.find((item) => item.id && item.id === row.id)
+        || topicRows.find((item) => item.topic_name === row.topic_name && (!row.branch || item.branch === row.branch))
+      if (!matching) continue
+      const topicId = topicIds.get(`${examType}::${matching.branch}::${matching.topic_name.toLowerCase()}`) || null
+      const { error } = await adminClient.from('da_topic_results').update({ branch: matching.branch, topic_id: topicId }).eq('id', row.id)
+      if (error) throw error
+    }
+  } catch (topicLinkError) {
+    return jsonResponse({ ok: false, error: `Deneme güncellendi ancak konu havuzu bağlantıları tamamlanamadı: ${topicLinkError instanceof Error ? topicLinkError.message : 'Bilinmeyen hata'}` }, 500)
   }
 
   const { data: updated, error: fetchError } = await adminClient.from('da_exams')
@@ -379,7 +789,7 @@ async function updateExam(adminClient: AdminClient, body: Record<string, unknown
     .eq('id', examId)
     .single()
   if (fetchError || !updated) return jsonResponse({ ok: false, error: fetchError?.message || 'Güncellenmiş deneme okunamadı.' }, 500)
-  return jsonResponse({ ok: true, exam: updated, topics_saved: topicRows.length })
+  return jsonResponse({ ok: true, exam: updated, topics_saved: topicRows.length, branch_results_saved: branchResults.length })
 }
 
 async function setQuestionReview(adminClient: AdminClient, body: Record<string, unknown>) {
@@ -401,6 +811,27 @@ async function setQuestionReview(adminClient: AdminClient, body: Record<string, 
   return jsonResponse({ ok: true, question: data })
 }
 
+async function setQuestionSolved(adminClient: AdminClient, body: Record<string, unknown>) {
+  const questionId = String(body.question_id ?? '')
+  const solved = body.solved
+  if (!UUID_PATTERN.test(questionId)) return jsonResponse({ ok: false, error: 'Soru kimliği geçersiz.' }, 400)
+  if (typeof solved !== 'boolean') return jsonResponse({ ok: false, error: 'Çözüldü durumu geçersiz.' }, 400)
+
+  const { data, error } = await adminClient.from('da_questions')
+    .update({ solved_at: solved ? new Date().toISOString() : null })
+    .eq('id', questionId)
+    .not('exam_id', 'is', null)
+    .in('status', ['wrong', 'blank'])
+    .select('id, solved_at')
+    .maybeSingle()
+  if (error) {
+    console.error('Question solved update error:', error)
+    return jsonResponse({ ok: false, error: `Çözüm durumu kaydedilemedi: ${error.message}. Gerekirse 20261218-question-solve-progress.sql migration dosyasını kontrol et.` }, 500)
+  }
+  if (!data) return jsonResponse({ ok: false, error: 'Denemeye bağlı soru kaydı bulunamadı.' }, 404)
+  return jsonResponse({ ok: true, question: data })
+}
+
 async function addQuestion(adminClient: AdminClient, body: Record<string, unknown>) {
   const examId = String(body.exam_id ?? '')
   const question = body.question as Record<string, unknown> | undefined
@@ -408,7 +839,7 @@ async function addQuestion(adminClient: AdminClient, body: Record<string, unknow
   if (!question || typeof question !== 'object') return jsonResponse({ ok: false, error: 'Soru bilgileri eksik.' }, 400)
 
   const { data: exam, error: examError } = await adminClient.from('da_exams')
-    .select('id').eq('id', examId).single()
+    .select('id, subject').eq('id', examId).single()
   if (examError || !exam) return jsonResponse({ ok: false, error: 'Soru eklenecek deneme bulunamadı.' }, 404)
 
   const status = String(question.status ?? 'wrong')
@@ -424,6 +855,11 @@ async function addQuestion(adminClient: AdminClient, body: Record<string, unknow
     return jsonResponse({ ok: false, error: error instanceof Error ? error.message : 'Soru numarası geçersiz.' }, 400)
   }
 
+  const examSubject = String(exam.subject || '')
+  const examType = examSubject.startsWith('AYT') ? 'AYT' : 'TYT'
+  const branch = ['AYT Genel', 'TYT Genel'].includes(examSubject) ? String(question.branch ?? '') : examSubject
+  const allowedBranches = examType === 'AYT' ? ['AYT Matematik', 'AYT Fizik', 'AYT Kimya', 'AYT Biyoloji'] : ['TYT Matematik', 'TYT Türkçe', 'TYT Fen', 'TYT Sosyal']
+  if (!allowedBranches.includes(branch)) return jsonResponse({ ok: false, error: 'Sorunun branşını seçmelisin.' }, 400)
   const topicName = String(question.topic_name ?? '').trim()
   const errorType = String(question.error_type ?? '').trim()
   const note = String(question.note ?? '').trim()
@@ -441,9 +877,22 @@ async function addQuestion(adminClient: AdminClient, body: Record<string, unknow
     return jsonResponse({ ok: false, error: 'En azından soru numarası, konu veya açıklama girmelisin.' }, 400)
   }
 
+  let topicId: string | null = null
+  if (topicName) {
+    try {
+      const ids = await upsertAndResolveTopicIds(adminClient, [{ exam_type: examType, branch, name: topicName }])
+      topicId = ids.get(`${examType}::${branch}::${topicName.toLowerCase()}`) || null
+    } catch (catalogError) {
+      return jsonResponse({ ok: false, error: catalogError instanceof Error ? catalogError.message : 'Konu havuzu kaydedilemedi.' }, 500)
+    }
+  }
+
   const { data: inserted, error: insertError } = await adminClient.from('da_questions')
     .insert({
       exam_id: examId,
+      exam_type: examType,
+      branch,
+      topic_id: topicId,
       question_number: questionNumber,
       topic_name: topicName,
       status,
@@ -498,6 +947,12 @@ async function addStandaloneQuestions(
       }
 
       const topicName = String(question.topic_name ?? '').trim()
+      const examType = String(question.exam_type ?? '')
+      const branch = String(question.branch ?? '')
+      const status = String(question.status ?? 'wrong')
+      const allowedBranches = examType === 'AYT' ? ['AYT Matematik', 'AYT Fizik', 'AYT Kimya', 'AYT Biyoloji'] : examType === 'TYT' ? ['TYT Matematik', 'TYT Türkçe', 'TYT Fen', 'TYT Sosyal'] : []
+      if (!allowedBranches.includes(branch)) throw new Error('Bağımsız soru için TYT/AYT ve branş seçmelisin.')
+      if (status !== 'wrong' && status !== 'blank') throw new Error('Soru durumu yanlış veya boş olmalı.')
       const note = String(question.note ?? '').trim()
       const correctOption = String(question.correct_option ?? '').trim().toUpperCase()
 
@@ -513,8 +968,10 @@ async function addStandaloneQuestions(
         exam_id: null,
         client_ref: clientRef,
         question_number: questionNumber,
+        exam_type: examType,
+        branch,
         topic_name: topicName,
-        status: 'wrong',
+        status,
         error_type: '',
         note,
         correct_option: correctOption || null,
@@ -527,6 +984,10 @@ async function addStandaloneQuestions(
       error: error instanceof Error ? error.message : 'Soru bilgileri geçersiz.',
     }, 400)
   }
+
+  // Bağımsız arşiv soruları merkezi deneme konu havuzuna eklenmez.
+  // Soru Çöz ve Konu Yönetimi denemeye bağlı kayıtları temel alır.
+  questionRows.forEach((row) => { row.topic_id = null })
 
   const { data, error } = await adminClient
     .from('da_questions')
@@ -887,6 +1348,8 @@ async function deleteExam(adminClient: AdminClient, examId: string) {
 
 const BACKUP_TABLE_CONFIG = [
   { key: 'exams', table: 'da_exams', order: 'id' },
+  { key: 'topicCatalog', table: 'da_topics', order: 'id' },
+  { key: 'examBranchResults', table: 'da_exam_branch_results', order: 'id' },
   { key: 'topicResults', table: 'da_topic_results', order: 'id' },
   { key: 'questions', table: 'da_questions', order: 'id' },
   { key: 'questionImages', table: 'da_question_images', order: 'id' },
@@ -1023,13 +1486,21 @@ const RESTORE_TABLES: Record<string, { table: string; conflict: string; columns:
     table: 'da_exams', conflict: 'id',
     columns: ['id', 'subject', 'title', 'exam_date', 'correct_count', 'wrong_count', 'blank_count', 'notes', 'created_at', 'updated_at'],
   },
+  topicCatalog: {
+    table: 'da_topics', conflict: 'id',
+    columns: ['id', 'exam_type', 'branch', 'name', 'normalized_name', 'is_active', 'created_at', 'updated_at'],
+  },
+  examBranchResults: {
+    table: 'da_exam_branch_results', conflict: 'id',
+    columns: ['id', 'exam_id', 'branch', 'correct_count', 'wrong_count', 'blank_count', 'created_at', 'updated_at'],
+  },
   topicResults: {
     table: 'da_topic_results', conflict: 'id',
-    columns: ['id', 'exam_id', 'topic_name', 'wrong_count', 'blank_count', 'created_at'],
+    columns: ['id', 'exam_id', 'topic_name', 'wrong_count', 'blank_count', 'branch', 'topic_id', 'created_at'],
   },
   questions: {
     table: 'da_questions', conflict: 'id',
-    columns: ['id', 'exam_id', 'question_number', 'topic_name', 'status', 'error_type', 'note', 'correct_option', 'needs_review', 'created_at', 'updated_at'],
+    columns: ['id', 'exam_id', 'question_number', 'topic_name', 'status', 'error_type', 'note', 'correct_option', 'needs_review', 'exam_type', 'branch', 'topic_id', 'client_ref', 'solved_at', 'created_at', 'updated_at'],
   },
   questionImages: {
     table: 'da_question_images', conflict: 'id',
@@ -1104,6 +1575,8 @@ async function clearBackupTables(adminClient: AdminClient) {
     { table: 'da_question_images', column: 'id' },
     { table: 'da_topic_results', column: 'id' },
     { table: 'da_questions', column: 'id' },
+    { table: 'da_exam_branch_results', column: 'id' },
+    { table: 'da_topics', column: 'id' },
     { table: 'da_exams', column: 'id' },
     { table: 'da_analysis_notes', column: 'id' },
     { table: 'da_weekly_notes', column: 'week_start' },
@@ -1454,8 +1927,14 @@ Deno.serve(async (request: Request) => {
     const adminClient = createAdminClient(projectUrl, serviceKey)
 
     if (action === 'create_exam') return await createExam(adminClient, body)
+    if (action === 'classify_legacy_question') return await classifyLegacyQuestion(adminClient, body)
+    if (action === 'classify_legacy_topic_result') return await classifyLegacyTopicResult(adminClient, body)
+    if (action === 'manage_topic') return await manageTopic(adminClient, body)
+    if (action === 'preview_question_image_cleanup') return await previewQuestionImageCleanup(adminClient, body)
+    if (action === 'delete_question_images_by_upload_date') return await deleteQuestionImagesByUploadDate(adminClient, body)
     if (action === 'update_exam') return await updateExam(adminClient, body)
     if (action === 'set_question_review') return await setQuestionReview(adminClient, body)
+    if (action === 'set_question_solved') return await setQuestionSolved(adminClient, body)
     if (action === 'add_question') return await addQuestion(adminClient, body)
     if (action === 'add_standalone_questions') {
   return await addStandaloneQuestions(adminClient, body)

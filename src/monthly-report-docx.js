@@ -9,8 +9,10 @@ function xmlEscape(value) {
     .replace(/'/g, '&apos;')
 }
 
-function paragraph(text, { size = 20, bold = false, color = '243247', before = 0, after = 100 } = {}) {
-  return `<w:p><w:pPr><w:spacing w:before="${before}" w:after="${after}"/></w:pPr><w:r><w:rPr><w:rFonts w:ascii="Aptos" w:hAnsi="Aptos" w:eastAsia="Aptos"/><w:sz w:val="${size}"/><w:color w:val="${color}"/>${bold ? '<w:b/>' : ''}</w:rPr><w:t xml:space="preserve">${xmlEscape(text)}</w:t></w:r></w:p>`
+function paragraph(text, { size = 20, bold = false, color = '243247', before = 0, after = 100, pageBreakBefore = false } = {}) {
+  const pageBreak = pageBreakBefore ? '<w:pageBreakBefore/>' : ''
+  const keepNext = bold ? '<w:keepNext/>' : ''
+  return `<w:p><w:pPr>${pageBreak}${keepNext}<w:spacing w:before="${before}" w:after="${after}"/></w:pPr><w:r><w:rPr><w:rFonts w:ascii="Aptos" w:hAnsi="Aptos" w:eastAsia="Aptos"/><w:sz w:val="${size}"/><w:color w:val="${color}"/>${bold ? '<w:b/>' : ''}</w:rPr><w:t xml:space="preserve">${xmlEscape(text)}</w:t></w:r></w:p>`
 }
 
 function tableCell(text, { header = false, width = 1800, align = 'left' } = {}) {
@@ -27,7 +29,7 @@ function makeTable(headers, rows, rightAlignedColumns = []) {
   const grid = Array.from({ length: columns }, () => `<w:gridCol w:w="${width}"/>`).join('')
   const border = '<w:tblBorders><w:top w:val="single" w:sz="5" w:color="D7E0EB"/><w:left w:val="single" w:sz="5" w:color="D7E0EB"/><w:bottom w:val="single" w:sz="5" w:color="D7E0EB"/><w:right w:val="single" w:sz="5" w:color="D7E0EB"/><w:insideH w:val="single" w:sz="4" w:color="E5EAF1"/><w:insideV w:val="single" w:sz="4" w:color="E5EAF1"/></w:tblBorders>'
   const headerRow = `<w:tr><w:trPr><w:tblHeader/></w:trPr>${headers.map((value, index) => tableCell(value, { header: true, width, align: rightAlignedColumns.includes(index) ? 'right' : 'left' })).join('')}</w:tr>`
-  const bodyRows = rows.map((row) => `<w:tr>${row.map((value, index) => tableCell(value, { width, align: rightAlignedColumns.includes(index) ? 'right' : 'left' })).join('')}</w:tr>`).join('')
+  const bodyRows = rows.map((row) => `<w:tr><w:trPr><w:cantSplit/></w:trPr>${row.map((value, index) => tableCell(value, { width, align: rightAlignedColumns.includes(index) ? 'right' : 'left' })).join('')}</w:tr>`).join('')
   return `<w:tbl><w:tblPr><w:tblW w:w="9360" w:type="dxa"/><w:tblLayout w:type="fixed"/>${border}</w:tblPr><w:tblGrid>${grid}</w:tblGrid>${headerRow}${bodyRows}</w:tbl>`
 }
 
@@ -104,7 +106,7 @@ function buildDocumentXml(report) {
 
   body.push(paragraph('Zorlanılan konular', { size: 25, bold: true, color: '17365D', before: 120, after: 110 }))
   subjectsWithTopics.forEach((subject) => {
-    body.push(paragraph(subject.subject, { size: 21, bold: true, color: '284B73', before: 140, after: 80 }))
+    body.push(paragraph(subject.subject, { size: 21, bold: true, color: '284B73', before: 140, after: 80, pageBreakBefore: true }))
     body.push(makeTable(
       ['Konu', 'Yanlış', 'Boş', 'Toplam'],
       subject.topics.map((topic) => [topic.name, topic.wrong, topic.blank, topic.total].map(String)),
@@ -114,7 +116,7 @@ function buildDocumentXml(report) {
 
   body.push(paragraph('Branş bazında denemeler', { size: 25, bold: true, color: '17365D', before: 260, after: 100 }))
   subjectsWithExams.forEach((subject) => {
-    body.push(paragraph(subject.subject, { size: 21, bold: true, color: '284B73', before: 140, after: 80 }))
+    body.push(paragraph(subject.subject, { size: 21, bold: true, color: '284B73', before: 140, after: 80, pageBreakBefore: true }))
     body.push(makeTable(
       ['Sıra', 'Tarih', 'Deneme adı', 'Net', 'Doğru', 'Yanlış', 'Boş'],
       subject.exams.map((exam, index) => [

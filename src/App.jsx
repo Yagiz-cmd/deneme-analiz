@@ -10,11 +10,11 @@ import { downloadMonthlyReportDocx } from './monthly-report-docx'
 import { createBackupZip, readBackupZip, formatBytes } from './backup-archive'
 import './backup-storage.css'
 import DailyActivitiesPlanner from './DailyActivitiesPlanner'
-
-const subjects = [
-  'AYT Matematik', 'AYT Fizik', 'AYT Kimya', 'AYT Biyoloji',
-  'TYT Matematik', 'TYT Türkçe', 'TYT Fen', 'TYT Sosyal',
-]
+import { SUBJECTS as subjects, AYT_BRANCHES, TYT_BRANCHES, examTypeForSubject, isGeneralSubject } from './academic-config'
+import QuestionSolvePage from './QuestionSolvePage'
+import TopicManagementPage from './TopicManagementPage'
+import ImageCleanupPanel from './ImageCleanupPanel'
+import './new-features.css'
 
 const ADMIN_SESSION_KEY = 'deneme-analiz-admin-token'
 const IMAGE_BUCKET = 'da-question-images'
@@ -46,6 +46,8 @@ function mapExam(row) {
   return {
     id: row.id,
     subject: row.subject,
+    sourceSubject: row.subject,
+    branchResults: row.branchResults || [],
     name: row.title,
     date: formatDate(row.exam_date),
     dateValue: row.exam_date,
@@ -504,10 +506,6 @@ function App() {
   }, [theme])
 
   const loadExams = useCallback(async () => {
-    setIsLoading(true)
-    setLoadError('')
-    setRepeatError('')
-
     try {
       const { data: examRows, error: examsError } = await supabase
         .from('da_exams')
@@ -516,13 +514,43 @@ function App() {
         .order('created_at', { ascending: false })
 
       if (examsError) throw examsError
+      setLoadError('')
+      setRepeatError('')
 
-      const mappedExams = (examRows || []).map(mapExam)
+      const examIds = (examRows || []).map((row) => row.id)
+      const branchResultsByExam = new Map()
+      if (examIds.length) {
+        for (let start = 0; start < examIds.length; start += 200) {
+          const batch = examIds.slice(start, start + 200)
+          const { data: branchRows, error: branchError } = await supabase
+            .from('da_exam_branch_results')
+            .select('id, exam_id, branch, correct_count, wrong_count, blank_count, net')
+            .in('exam_id', batch)
+          if (branchError) {
+            // Migration uygulanmamış eski projede sınav listesi yine açılabilsin.
+            console.warn('Branş bazlı genel deneme sonuçları henüz kullanılamıyor:', branchError.message)
+            break
+          }
+          ;(branchRows || []).forEach((row) => {
+            const current = branchResultsByExam.get(String(row.exam_id)) || []
+            current.push({
+              id: row.id,
+              branch: row.branch,
+              correct: Number(row.correct_count || 0),
+              wrong: Number(row.wrong_count || 0),
+              blank: Number(row.blank_count || 0),
+              net: Number(row.net ?? (Number(row.correct_count || 0) - Number(row.wrong_count || 0) / 4)),
+            })
+            branchResultsByExam.set(String(row.exam_id), current)
+          })
+        }
+      }
+      const mappedExams = (examRows || []).map((row) => mapExam({ ...row, branchResults: branchResultsByExam.get(String(row.id)) || [] }))
       setExams(mappedExams)
 
       const { data: reviewRows, error: reviewQueryError } = await supabase
         .from('da_questions')
-        .select('id, exam_id, question_number, topic_name, status, error_type, note, needs_review, created_at')
+        .select('id, exam_id, question_number, topic_name, status, error_type, note, needs_review, created_at, exam_type, branch, correct_option')
         .eq('needs_review', true)
         .order('created_at', { ascending: false })
 
@@ -536,11 +564,19 @@ function App() {
           .filter((question) => question.exam)
         setRepeatQuestions(mappedReviewQuestions)
       }
-            const { data: standaloneRows, error: standaloneError } = await supabase
+            let standaloneResult = await supabase
         .from('da_questions')
-        .select('id, exam_id, question_number, topic_name, status, error_type, note, correct_option, needs_review, created_at')
+        .select('id, exam_id, question_number, topic_name, status, error_type, note, correct_option, needs_review, created_at, exam_type, branch')
         .is('exam_id', null)
         .order('created_at', { ascending: false })
+      if (standaloneResult.error) {
+        standaloneResult = await supabase.from('da_questions')
+          .select('id, exam_id, question_number, topic_name, status, error_type, note, correct_option, needs_review, created_at')
+          .is('exam_id', null)
+          .order('created_at', { ascending: false })
+      }
+      const standaloneRows = standaloneResult.data
+      const standaloneError = standaloneResult.error
 
       if (standaloneError) {
         console.error('Bağımsız sorular yüklenemedi:', standaloneError)
@@ -600,7 +636,12 @@ setStandaloneQuestions(
   }, [])
 
   useEffect(() => {
-    loadExams()
+    let active = true
+    Promise.resolve().then(() => {
+      if (active) return loadExams()
+      return undefined
+    })
+    return () => { active = false }
   }, [loadExams])
 
   // Gizli yönetici dizisi yalnızca ana sayfada ve metin alanlarının dışındayken dinlenir.
@@ -635,12 +676,24 @@ setStandaloneQuestions(
   }, [adminToken, showAdminLogin, showCreateExam, page])
 
   const visibleExams = useMemo(() => exams
-    .filter((exam) => {
-      const subjectMatch = activeSubject === 'Tüm Dersler' || exam.subject === activeSubject
-      const searchText = `${exam.name} ${exam.subject}`.toLocaleLowerCase('tr-TR')
-      const searchMatch = searchText.includes(search.toLocaleLowerCase('tr-TR'))
-      return subjectMatch && searchMatch
+    .flatMap((exam) => {
+      if (activeSubject === 'Tüm Dersler' || exam.subject === activeSubject) return [exam]
+      if (activeSubject && !isGeneralSubject(activeSubject) && isGeneralSubject(exam.subject)) {
+        const branchResult = (exam.branchResults || []).find((row) => row.branch === activeSubject)
+        if (branchResult) return [{
+          ...exam,
+          sourceSubject: exam.subject,
+          subject: activeSubject,
+          correct: branchResult.correct,
+          wrong: branchResult.wrong,
+          blank: branchResult.blank,
+          net: branchResult.net,
+          generalExamId: exam.id,
+        }]
+      }
+      return []
     })
+    .filter((exam) => `${exam.name} ${exam.subject} ${exam.sourceSubject || ''}`.toLocaleLowerCase('tr-TR').includes(search.toLocaleLowerCase('tr-TR')))
     .sort((a, b) => {
       const dateCompare = String(b.dateValue || '').localeCompare(String(a.dateValue || ''))
       if (dateCompare !== 0) return dateCompare
@@ -657,30 +710,38 @@ setStandaloneQuestions(
   )).length
 
   const openExam = async (exam) => {
+    const actualSubject = exam.sourceSubject || exam.subject
+    const branchFilter = isGeneralSubject(actualSubject) && exam.subject !== actualSubject ? exam.subject : null
     setSelectedExam({ ...exam, topics: [], questions: [] })
     setPage('exam')
     setDetailLoading(true)
     setDetailError('')
 
     try {
-      const [topicResult, questionResult] = await Promise.all([
+      const [topicResult, questionResult, branchResult] = await Promise.all([
         supabase
           .from('da_topic_results')
-          .select('id, exam_id, topic_name, wrong_count, blank_count')
+          .select('id, exam_id, topic_name, wrong_count, blank_count, branch')
           .eq('exam_id', exam.id)
           .order('topic_name', { ascending: true }),
         supabase
           .from('da_questions')
-          .select('id, exam_id, question_number, topic_name, status, error_type, note, correct_option, needs_review, created_at')
+          .select('id, exam_id, question_number, topic_name, status, error_type, note, correct_option, needs_review, created_at, exam_type, branch')
           .eq('exam_id', exam.id)
           .order('question_number', { ascending: true, nullsFirst: false })
           .order('created_at', { ascending: true }),
+        supabase
+          .from('da_exam_branch_results')
+          .select('id, exam_id, branch, correct_count, wrong_count, blank_count, net')
+          .eq('exam_id', exam.id),
       ])
 
       if (topicResult.error) throw topicResult.error
       if (questionResult.error) throw questionResult.error
+      if (branchResult.error && isGeneralSubject(actualSubject)) throw branchResult.error
 
-      const questionRows = questionResult.data || []
+      const topicRows = (topicResult.data || []).filter((row) => !branchFilter || row.branch === branchFilter)
+      const questionRows = (questionResult.data || []).filter((row) => !branchFilter || row.branch === branchFilter)
       const questionIds = questionRows.map((question) => question.id)
       let imageRows = []
 
@@ -690,18 +751,11 @@ setStandaloneQuestions(
           .select('id, question_id, storage_path, original_name, mime_type, size_bytes')
           .in('question_id', questionIds)
           .order('created_at', { ascending: true })
-
         if (imagesError) throw imagesError
         imageRows = data || []
       }
 
-      const correctOptionsByQuestion = new Map(
-        questionRows.map((question) => [
-          question.id,
-          question.correct_option || '',
-        ])
-      )
-
+      const correctOptionsByQuestion = new Map(questionRows.map((question) => [question.id, question.correct_option || '']))
       const imagesByQuestion = new Map()
       imageRows.forEach((imageRow) => {
         const current = imagesByQuestion.get(imageRow.question_id) || []
@@ -716,19 +770,27 @@ setStandaloneQuestions(
         imagesByQuestion.set(imageRow.question_id, current)
       })
 
-      const topics = (topicResult.data || []).map((topic) => ({
+      const topics = topicRows.map((topic) => ({
         id: topic.id,
         name: topic.topic_name,
+        branch: topic.branch || (isGeneralSubject(actualSubject) ? '' : actualSubject),
         wrong: Number(topic.wrong_count || 0),
         blank: Number(topic.blank_count || 0),
       }))
-
       const questions = questionRows.map((row) => ({
         ...mapQuestion(row),
+        branch: row.branch || (isGeneralSubject(actualSubject) ? '' : actualSubject),
         images: imagesByQuestion.get(row.id) || [],
       }))
-
-      setSelectedExam({ ...exam, topics, questions })
+      const branchResults = (branchResult.data || exam.branchResults || []).map((row) => ({
+        id: row.id,
+        branch: row.branch,
+        correct: Number(row.correct_count ?? row.correct ?? 0),
+        wrong: Number(row.wrong_count ?? row.wrong ?? 0),
+        blank: Number(row.blank_count ?? row.blank ?? 0),
+        net: Number(row.net ?? (Number(row.correct_count ?? row.correct ?? 0) - Number(row.wrong_count ?? row.wrong ?? 0) / 4)),
+      }))
+      setSelectedExam({ ...exam, topics, questions, branchResults, sourceSubject: actualSubject })
     } catch (error) {
       console.error('Deneme ayrıntıları yüklenirken hata:', error)
       setDetailError(error?.message || 'Deneme ayrıntıları yüklenirken bir hata oluştu.')
@@ -973,6 +1035,15 @@ const handleThemeButtonPress = () => {
     }
   }
 
+  const handleOpenEditExam = async () => {
+    if (!selectedExam) return
+    const originalSubject = selectedExam.sourceSubject || selectedExam.subject
+    if (isGeneralSubject(originalSubject) && selectedExam.subject !== originalSubject) {
+      await openExam({ ...selectedExam, subject: originalSubject, sourceSubject: originalSubject })
+    }
+    setShowEditExam(true)
+  }
+
   const handleUpdateExam = async (formData) => {
     if (!adminToken || !selectedExam) throw new Error('Yönetici oturumu veya seçili deneme bulunamadı.')
     await callAdminFunction('update_exam', {
@@ -988,7 +1059,13 @@ const handleThemeButtonPress = () => {
       .single()
     if (error || !updatedRow) throw error || new Error('Güncellenen deneme yeniden okunamadı.')
 
-    const updatedExam = mapExam(updatedRow)
+    const { data: branchRows, error: branchRowsError } = await supabase
+      .from('da_exam_branch_results')
+      .select('id, branch, correct_count, wrong_count, blank_count, net')
+      .eq('exam_id', selectedExam.id)
+    if (branchRowsError && isGeneralSubject(updatedRow.subject)) throw branchRowsError
+    const branchResults = (branchRows || []).map((row) => ({ id: row.id, branch: row.branch, correct: Number(row.correct_count || 0), wrong: Number(row.wrong_count || 0), blank: Number(row.blank_count || 0), net: Number(row.net || 0) }))
+    const updatedExam = mapExam({ ...updatedRow, branchResults })
     setShowEditExam(false)
     await loadExams()
     await openExam(updatedExam)
@@ -1007,8 +1084,10 @@ const handleThemeButtonPress = () => {
       await loadExams()
       if (examSnapshot) await openExam(examSnapshot)
       setAdminSuccess(question.needsReview ? 'Soru tekrar listesinden çıkarıldı.' : 'Soru tekrar listesine eklendi.')
+      return true
     } catch (error) {
       window.alert(error?.message || 'Tekrar listesi güncellenemedi.')
+      return false
     } finally {
       setReviewUpdatingId('')
     }
@@ -1087,6 +1166,12 @@ const handleThemeButtonPress = () => {
             <span className="nav-symbol">↻</span>
             <span>Tekrar listesi</span>
             <span className="nav-count">{repeatQuestions.length}</span>
+          </button>
+          <button className={`sidebar-link ${page === 'solve' ? 'active' : ''}`} onClick={() => { setPage('solve'); setSelectedExam(null) }}>
+            <span className="nav-symbol">◉</span><span>Soru Çöz</span><span className="nav-chevron">›</span>
+          </button>
+          <button className={`sidebar-link ${page === 'topics' ? 'active' : ''}`} onClick={() => { setPage('topics'); setSelectedExam(null) }}>
+            <span className="nav-symbol">▦</span><span>Konu Yönetimi</span><span className="nav-chevron">›</span>
           </button>
           <button className={`sidebar-link ${page === 'weekly' ? 'active' : ''}`} onClick={() => { setPage('weekly'); setSelectedExam(null) }}>
             <span className="nav-symbol">▦</span>
@@ -1411,6 +1496,22 @@ const handleThemeButtonPress = () => {
           )}
 
 
+          {page === 'solve' && (
+            <QuestionSolvePage
+              exams={exams}
+              adminToken={adminToken}
+              callAdminFunction={callAdminFunction}
+              onToggleReview={handleToggleQuestionReview}
+              onOpenExam={openExam}
+              onAnnotateImage={setStandaloneAnnotatingImage}
+              reviewUpdatingId={reviewUpdatingId}
+            />
+          )}
+
+          {page === 'topics' && (
+            <TopicManagementPage exams={exams} adminToken={adminToken} callAdminFunction={callAdminFunction} />
+          )}
+
           {page === 'weekly' && (
             <WeeklyAnalysisPage
               exams={exams}
@@ -1436,6 +1537,7 @@ const handleThemeButtonPress = () => {
           {page === 'backup' && adminToken && (
             <BackupStoragePage
               adminToken={adminToken}
+              callAdminFunction={callAdminFunction}
               onRestoreComplete={async () => {
                 setSelectedExam(null)
                 await loadExams()
@@ -1449,7 +1551,7 @@ const handleThemeButtonPress = () => {
             <section className="subpage-section">
               <div className="subpage-heading exam-detail-heading">
                 <div>
-                  <span className="section-kicker">{selectedExam.subject} · {selectedExam.date}</span>
+                  <span className="section-kicker">{selectedExam.sourceSubject || selectedExam.subject}{selectedExam.sourceSubject && selectedExam.sourceSubject !== selectedExam.subject ? ` · ${selectedExam.subject}` : ''} · {selectedExam.date}</span>
                   <h1>{selectedExam.name}</h1>
                 </div>
                 <button className="back-button" onClick={goHome}>← Denemeler</button>
@@ -1472,7 +1574,7 @@ const handleThemeButtonPress = () => {
                   onDeleteImage={handleDeleteQuestionImage}
                   onDeleteAllImages={handleDeleteAllExamImages}
                   onDeleteExam={handleDeleteExam}
-                  onEditExam={() => setShowEditExam(true)}
+                  onEditExam={handleOpenEditExam}
                   onToggleReview={handleToggleQuestionReview}
                   reviewUpdatingId={reviewUpdatingId}
                 />
@@ -1563,6 +1665,9 @@ function validateBackupManifest(manifest, files) {
   }
   // Eski V1 yedeklerinde günlük yapılanlar tablosu bulunmayabilir.
   if (!Array.isArray(manifest.tables.dailyActivities)) manifest.tables.dailyActivities = []
+  // Yeni tablo alanları eski V1 ZIP yedeklerinde bulunmayabilir. Eski yedekler uyumlu kalır.
+  if (!Array.isArray(manifest.tables.topicCatalog)) manifest.tables.topicCatalog = []
+  if (!Array.isArray(manifest.tables.examBranchResults)) manifest.tables.examBranchResults = []
   const requiredTables = ['exams', 'topicResults', 'questions', 'questionImages', 'analysisNotes', 'weeklyNotes', 'monthlyReports', 'dailyActivities']
   for (const tableName of requiredTables) {
     if (!Array.isArray(manifest.tables[tableName])) throw new Error(`Yedekte “${tableName}” tablosu eksik.`)
@@ -1574,7 +1679,7 @@ function validateBackupManifest(manifest, files) {
   const questionIds = new Set(manifest.tables.questions.map((row) => row?.id).filter((id) => typeof id === 'string' && uuidPattern.test(id)))
   if (questionIds.size !== manifest.tables.questions.length) throw new Error('Yedekte geçersiz veya tekrarlanan soru kimliği var.')
   if (manifest.tables.topicResults.some((row) => !examIds.has(row?.exam_id))) throw new Error('Konu kayıtlarından biri yedekte bulunmayan bir denemeye bağlı.')
-  if (manifest.tables.questions.some((row) => !examIds.has(row?.exam_id))) throw new Error('Soru kayıtlarından biri yedekte bulunmayan bir denemeye bağlı.')
+  if (manifest.tables.questions.some((row) => row?.exam_id !== null && row?.exam_id !== undefined && !examIds.has(row.exam_id))) throw new Error('Soru kayıtlarından biri yedekte bulunmayan bir denemeye bağlı.')
   if (manifest.tables.questionImages.some((row) => !questionIds.has(row?.question_id))) throw new Error('Görsel kaydı yedekte bulunmayan bir soruya bağlı.')
 
   const seenPaths = new Set()
@@ -1613,6 +1718,8 @@ function validateBackupManifest(manifest, files) {
     imageBytes: totalImageBytes,
     weeklyNoteCount: manifest.tables.weeklyNotes.length,
     monthlyReportCount: manifest.tables.monthlyReports.length,
+    topicCatalogCount: manifest.tables.topicCatalog.length,
+    examBranchResultCount: manifest.tables.examBranchResults.length,
   }
 }
 
@@ -1671,11 +1778,13 @@ async function buildFullBackupArchive(adminToken, onProgress = () => {}) {
       imageBytes: totalImageBytes,
       weeklyNoteCount: snapshot.tables.weeklyNotes.length,
       monthlyReportCount: snapshot.tables.monthlyReports.length,
+      topicCatalogCount: snapshot.tables.topicCatalog.length,
+      examBranchResultCount: snapshot.tables.examBranchResults.length,
     },
   }
 }
 
-function BackupStoragePage({ adminToken, onRestoreComplete }) {
+function BackupStoragePage({ adminToken, onRestoreComplete, callAdminFunction }) {
   const [usage, setUsage] = useState(null)
   const [quotaMode, setQuotaMode] = useState('free')
   const [customQuotaGb, setCustomQuotaGb] = useState('1')
@@ -1708,20 +1817,24 @@ function BackupStoragePage({ adminToken, onRestoreComplete }) {
 
   const refreshUsage = useCallback(async () => {
     if (!adminToken) return
-    setUsageLoading(true)
-    setUsageError('')
     try {
       const result = await callAdminFunction('get_storage_usage', {}, adminToken)
+      setUsageError('')
       setUsage(result.usage)
     } catch (error) {
       setUsageError(error?.message || 'Depolama kullanımı okunamadı.')
     } finally {
       setUsageLoading(false)
     }
-  }, [adminToken])
+  }, [adminToken, callAdminFunction])
 
   useEffect(() => {
-    refreshUsage()
+    let active = true
+    Promise.resolve().then(() => {
+      if (active) return refreshUsage()
+      return undefined
+    })
+    return () => { active = false }
   }, [refreshUsage])
 
   const handleCreateBackup = async () => {
@@ -1813,7 +1926,7 @@ function BackupStoragePage({ adminToken, onRestoreComplete }) {
       await callAdminFunction('clear_backup_tables', {}, adminToken)
 
       const restoreOrder = [
-        'exams', 'topicResults', 'questions', 'questionImages',
+        'exams', 'topicCatalog', 'examBranchResults', 'topicResults', 'questions', 'questionImages',
         'analysisNotes', 'weeklyNotes', 'monthlyReports', 'dailyActivities',
       ]
       for (const tableKey of restoreOrder) {
@@ -1838,6 +1951,8 @@ function BackupStoragePage({ adminToken, onRestoreComplete }) {
       const expectedCounts = {
         exams: backup.summary.examCount,
         topicResults: backup.summary.topicCount,
+        topicCatalog: backup.manifest.tables.topicCatalog.length,
+        examBranchResults: backup.manifest.tables.examBranchResults.length,
         questions: backup.summary.questionCount,
         questionImages: backup.summary.imageRecordCount,
         analysisNotes: backup.manifest.tables.analysisNotes.length,
@@ -1918,6 +2033,8 @@ function BackupStoragePage({ adminToken, onRestoreComplete }) {
         {usedPercent >= 70 && <div className={`storage-warning ${meterTone}`} role="status">{usedPercent >= 95 ? 'Depolama kotasının %95’ine ulaşıldı. Yeni görsel yüklemeden önce kullanımını kontrol et.' : usedPercent >= 85 ? 'Depolama kullanımı %85’i geçti. Eski görseller için yedek alıp temizlik planlaman iyi olur.' : 'Depolama kullanımı %70’i geçti. Kullanımı düzenli kontrol et.'}</div>}
       </section>
 
+      <ImageCleanupPanel adminToken={adminToken} callAdminFunction={callAdminFunction} />
+
       <section className="detail-panel backup-download-panel">
         <div className="backup-panel-heading">
           <div><span className="section-kicker">TAM YEDEK</span><h2>Tüm verileri bilgisayarına indir</h2></div>
@@ -1980,7 +2097,7 @@ function WeeklyAnalysisPage({ exams, weekOffset, onWeekOffsetChange, adminToken,
   const [topicRows, setTopicRows] = useState([])
   const [topicLoading, setTopicLoading] = useState(false)
   const [topicError, setTopicError] = useState('')
-  const [selectedTopic, setSelectedTopic] = useState('')
+  const [selectedTopicSelection, setSelectedTopicSelection] = useState({ filterKey: '', name: '' })
   const [topicQuestions, setTopicQuestions] = useState([])
   const [topicQuestionsLoading, setTopicQuestionsLoading] = useState(false)
   const [topicQuestionError, setTopicQuestionError] = useState('')
@@ -2020,10 +2137,6 @@ function WeeklyAnalysisPage({ exams, weekOffset, onWeekOffsetChange, adminToken,
   const weekInputValue = range.reviewMondayKey
   const maxReviewMondayKey = getWeekRange(0, calendarDate).reviewMondayKey
 
-  useEffect(() => {
-    setExpandedDayKey('')
-  }, [range.startKey, range.endKey])
-
   // Bu tarih aralığındaki tüm derslerin denemeleri. Günlük toplam sütunu bundan hesaplanır.
   const weeklyAllExams = useMemo(() => exams
     .filter((exam) => exam.dateValue >= range.startKey && exam.dateValue <= range.endKey)
@@ -2031,40 +2144,60 @@ function WeeklyAnalysisPage({ exams, weekOffset, onWeekOffsetChange, adminToken,
   [exams, range.startKey, range.endKey])
 
   // Seçili branşın denemeleri; grafikler, konu dağılımı ve branş yanlış/boş sayıları bundan hesaplanır.
-  const weeklyExams = useMemo(() => weeklyAllExams
-    .filter((exam) => selectedSubject === 'Tüm Dersler' || exam.subject === selectedSubject),
-  [weeklyAllExams, selectedSubject])
+  const weeklyExams = useMemo(() => {
+    if (selectedSubject === 'Tüm Dersler') return weeklyAllExams
+    return weeklyAllExams.flatMap((exam) => {
+      if (exam.subject === selectedSubject) return [exam]
+      if (isGeneralSubject(exam.subject)) {
+        const branchResult = (exam.branchResults || []).find((row) => row.branch === selectedSubject)
+        if (branchResult) return [{
+          ...exam, sourceSubject: exam.subject, subject: selectedSubject,
+          correct: branchResult.correct, wrong: branchResult.wrong,
+          blank: branchResult.blank, net: branchResult.net,
+        }]
+      }
+      return []
+    })
+  }, [weeklyAllExams, selectedSubject])
 
   const weeklyExamIdsKey = useMemo(
     () => weeklyExams.map((exam) => exam.id).sort().join(','),
     [weeklyExams],
   )
+  const weeklyTopicFilterKey = `${weeklyExamIdsKey}|${selectedSubject}`
+  const selectedTopic = selectedTopicSelection.filterKey === weeklyTopicFilterKey
+    ? selectedTopicSelection.name
+    : ''
+  const setSelectedTopic = (name) => setSelectedTopicSelection({ filterKey: weeklyTopicFilterKey, name })
 
   useEffect(() => {
     let cancelled = false
     const ids = weeklyExamIdsKey ? weeklyExamIdsKey.split(',') : []
-    setSelectedTopic('')
-    setTopicQuestions([])
-    setTopicError('')
 
-    if (!ids.length) {
-      setTopicRows([])
-      setTopicLoading(false)
-      return undefined
-    }
-
-    setTopicLoading(true)
-    supabase
-      .from('da_topic_results')
-      .select('id, exam_id, topic_name, wrong_count, blank_count')
-      .in('exam_id', ids)
+    Promise.resolve()
+      .then(() => {
+        if (cancelled) return { data: [], error: null }
+        setTopicLoading(ids.length > 0)
+        if (!ids.length) return { data: [], error: null }
+        return supabase
+          .from('da_topic_results')
+          .select('id, exam_id, topic_name, wrong_count, blank_count, branch')
+          .in('exam_id', ids)
+      })
       .then(({ data, error }) => {
         if (cancelled) return
         if (error) {
           setTopicError(error.message || 'Konu dağılımı alınamadı.')
           setTopicRows([])
         } else {
-          setTopicRows(data || [])
+          setTopicError('')
+          const examById = new Map(weeklyAllExams.map((exam) => [String(exam.id), exam]))
+          setTopicRows((data || []).filter((row) => {
+            if (selectedSubject === 'Tüm Dersler') return true
+            const sourceExam = examById.get(String(row.exam_id))
+            if (sourceExam && isGeneralSubject(sourceExam.subject)) return row.branch === selectedSubject
+            return !row.branch || row.branch === selectedSubject
+          }))
         }
       })
       .catch((error) => {
@@ -2077,7 +2210,7 @@ function WeeklyAnalysisPage({ exams, weekOffset, onWeekOffsetChange, adminToken,
       })
 
     return () => { cancelled = true }
-  }, [weeklyExamIdsKey])
+  }, [weeklyExamIdsKey, selectedSubject, weeklyAllExams])
 
   useEffect(() => {
     let cancelled = false
@@ -2119,20 +2252,27 @@ function WeeklyAnalysisPage({ exams, weekOffset, onWeekOffsetChange, adminToken,
       try {
         const { data: questionRows, error: questionError } = await supabase
           .from('da_questions')
-          .select('id, exam_id, question_number, topic_name, status, error_type, note, correct_option, needs_review')
+          .select('id, exam_id, question_number, topic_name, status, error_type, note, correct_option, needs_review, branch')
           .in('exam_id', ids)
           .eq('topic_name', selectedTopic)
           .order('question_number', { ascending: true })
         if (questionError) throw questionError
+        const examById = new Map(weeklyAllExams.map((exam) => [String(exam.id), exam]))
+        const visibleQuestionRows = (questionRows || []).filter((row) => {
+          if (selectedSubject === 'Tüm Dersler') return true
+          const sourceExam = examById.get(String(row.exam_id))
+          if (sourceExam && isGeneralSubject(sourceExam.subject)) return row.branch === selectedSubject
+          return (row.branch || sourceExam?.subject) === selectedSubject
+        })
 
         const correctOptionsByQuestion = new Map(
-          (questionRows || []).map((question) => [
+          visibleQuestionRows.map((question) => [
             question.id,
             question.correct_option || '',
           ])
         )
 
-        const questionIds = (questionRows || []).map((row) => row.id)
+        const questionIds = visibleQuestionRows.map((row) => row.id)
         let imagesByQuestion = new Map()
         if (questionIds.length) {
           const { data: imageRows, error: imageError } = await supabase
@@ -2154,7 +2294,7 @@ function WeeklyAnalysisPage({ exams, weekOffset, onWeekOffsetChange, adminToken,
         }
 
         if (!cancelled) {
-          setTopicQuestions((questionRows || []).map((question) => ({
+          setTopicQuestions(visibleQuestionRows.map((question) => ({
             ...question,
             exam: weeklyExams.find((exam) => exam.id === question.exam_id),
             images: imagesByQuestion.get(question.id) || [],
@@ -2171,7 +2311,7 @@ function WeeklyAnalysisPage({ exams, weekOffset, onWeekOffsetChange, adminToken,
     }
     loadTopicQuestions()
     return () => { cancelled = true }
-  }, [selectedTopic, weeklyExamIdsKey])
+  }, [selectedTopic, weeklyExamIdsKey, selectedSubject, weeklyAllExams, weeklyExams])
 
   const summary = useMemo(() => {
     const totals = weeklyExams.reduce((sum, exam) => ({
@@ -2221,13 +2361,12 @@ function WeeklyAnalysisPage({ exams, weekOffset, onWeekOffsetChange, adminToken,
     })
     const topics = [...topicMap.values()]
       .filter((topic) => topic.wrong > 0 || topic.blank > 0)
-      .sort((a, b) => (b.wrong + b.blank) - (a.wrong + a.blank) || b.wrong - a.wrong || a.name.localeCompare(b.name, 'tr'))
+      .sort((a, b) => b.wrong - a.wrong || b.blank - a.blank || a.name.localeCompare(b.name, 'tr'))
       .map((topic) => ({ ...topic, examCount: topic.examIds.size }))
 
     return { ...totals, daily, topics }
   }, [weeklyExams, weeklyAllExams, topicRows, range.start])
 
-  const maxTopicTotal = Math.max(1, ...summary.topics.map((topic) => topic.wrong + topic.blank))
   const selectedTopicExams = selectedTopic
     ? weeklyExams.filter((exam) => topicRows.some((row) => row.exam_id === exam.id && row.topic_name === selectedTopic))
     : []
@@ -2308,7 +2447,8 @@ function WeeklyAnalysisPage({ exams, weekOffset, onWeekOffsetChange, adminToken,
               <th>Boş</th>
             </tr></thead>
             <tbody>{summary.daily.map((day) => {
-              const isExpanded = expandedDayKey === day.dateKey
+              const dayExpansionKey = `${range.startKey}:${day.dateKey}`
+              const isExpanded = expandedDayKey === dayExpansionKey
               return (
                 <Fragment key={day.dateKey}>
                   <tr className={isExpanded ? 'weekly-day-row expanded' : 'weekly-day-row'}>
@@ -2316,7 +2456,7 @@ function WeeklyAnalysisPage({ exams, weekOffset, onWeekOffsetChange, adminToken,
                       <button
                         type="button"
                         className="weekly-day-toggle"
-                        onClick={() => setExpandedDayKey((current) => current === day.dateKey ? '' : day.dateKey)}
+                        onClick={() => setExpandedDayKey((current) => current === dayExpansionKey ? '' : dayExpansionKey)}
                         aria-expanded={isExpanded}
                         aria-controls={`weekly-day-exams-${day.dateKey}`}
                       >
@@ -2382,10 +2522,6 @@ function WeeklyAnalysisPage({ exams, weekOffset, onWeekOffsetChange, adminToken,
           <div><span className="section-kicker">KONU BAZLI ANALİZ</span><h2>Bu hafta zorlandığın konular</h2></div>
           <span className="stats-period">Yanlış + boş</span>
         </div>
-        <div className="weekly-chart-legend">
-          <span><i className="legend-wrong" /> Yanlış</span>
-          <span><i className="legend-blank" /> Boş</span>
-        </div>
         {topicLoading ? (
           <div className="empty-state">Konu dağılımı yükleniyor…</div>
         ) : topicError ? (
@@ -2393,67 +2529,64 @@ function WeeklyAnalysisPage({ exams, weekOffset, onWeekOffsetChange, adminToken,
         ) : summary.topics.length ? (
           <div className="weekly-topic-chart">
             {summary.topics.map((topic) => {
-              const total = topic.wrong + topic.blank
-              const totalWidth = (total / maxTopicTotal) * 100
-              const wrongWidth = total ? (topic.wrong / total) * totalWidth : 0
-              const blankWidth = total ? (topic.blank / total) * totalWidth : 0
               const isSelected = selectedTopic === topic.name
               return (
-                <button type="button" key={topic.name} className={`weekly-topic-row ${isSelected ? 'selected' : ''}`} onClick={() => setSelectedTopic(isSelected ? '' : topic.name)}>
-                  <span className="weekly-topic-name">{topic.name}</span>
-                  <span className="weekly-topic-bar" aria-label={`${topic.wrong} yanlış, ${topic.blank} boş`}>
-                    <span className="weekly-topic-bar-wrong" style={{ width: `${wrongWidth}%` }} />
-                    <span className="weekly-topic-bar-blank" style={{ width: `${blankWidth}%` }} />
-                  </span>
-                  <span className="weekly-topic-counts"><b>{topic.wrong}</b><small>Y</small><b>{topic.blank}</b><small>B</small></span>
-                </button>
+                <div className="weekly-topic-item" key={topic.name}>
+                  <button type="button" className={`weekly-topic-row ${isSelected ? 'selected' : ''}`} onClick={() => setSelectedTopic(isSelected ? '' : topic.name)} aria-expanded={isSelected}>
+                    <span className="weekly-topic-name">{topic.name}</span>
+                    <span className="weekly-topic-counts">
+                      <span className="weekly-topic-count wrong"><b>{topic.wrong}</b><small>Yanlış</small></span>
+                      <span className="weekly-topic-count blank"><b>{topic.blank}</b><small>Boş</small></span>
+                    </span>
+                  </button>
+                  {isSelected && (
+                    <div className="weekly-topic-drilldown">
+                      <div className="panel-heading">
+                        <div><span className="section-kicker">SEÇİLİ KONU</span><h3>{selectedTopic}</h3></div>
+                        <button className="weekly-current-button" type="button" onClick={() => setSelectedTopic('')}>Kapat</button>
+                      </div>
+                      {selectedTopicExams.length ? (
+                        <div className="weekly-topic-exam-list">
+                          {selectedTopicExams.map((exam) => (
+                            <button type="button" className="weekly-topic-exam" key={exam.id} onClick={() => onOpenExam(exam)}>
+                              <span><strong>{exam.name}</strong><small>{exam.subject} · {exam.date}</small></span>
+                              <span>{topicRows.filter((row) => row.exam_id === exam.id && row.topic_name === selectedTopic).reduce((sum, row) => sum + Number(row.wrong_count || 0), 0)} yanlış · {topicRows.filter((row) => row.exam_id === exam.id && row.topic_name === selectedTopic).reduce((sum, row) => sum + Number(row.blank_count || 0), 0)} boş <b>→</b></span>
+                            </button>
+                          ))}
+                        </div>
+                      ) : <div className="empty-state">Bu konu için deneme kaydı bulunamadı.</div>}
+                      {topicQuestionsLoading ? <div className="empty-state">İlgili sorular yükleniyor…</div> : topicQuestionError ? <div className="empty-state" role="alert">{topicQuestionError}</div> : topicQuestions.length ? (
+                        <div className="weekly-topic-questions">
+                          <h4>Bu haftaki ilgili soru kayıtları</h4>
+                          {topicQuestions.map((question) => (
+                            <article className="weekly-topic-question" key={question.id}>
+                              <div className="weekly-topic-question-heading">
+                                <strong>{question.exam?.name || 'Deneme'} · Soru {question.question_number ?? '—'}</strong>
+                                <span className={`status-tag ${question.status === 'wrong' ? 'wrong-tag' : ''}`}>{question.status === 'wrong' ? 'Yanlış' : 'Boş'}</span>
+                              </div>
+                              <small>{question.error_type || 'Hata nedeni belirtilmedi'}</small>
+                              {question.note && <p>{question.note}</p>}
+                              {question.images?.length > 0 && (
+                                <div className="weekly-question-images">
+                                  {question.images.map((image) => (
+                                    <button type="button" key={image.id} onClick={() => setAnnotatingImage(image)} title="Geçici çizim alanında aç">
+                                      <img src={image.url} alt={image.name || 'Soru görseli'} loading="lazy" />
+                                    </button>
+                                  ))}
+                                </div>
+                              )}
+                            </article>
+                          ))}
+                        </div>
+                      ) : null}
+                    </div>
+                  )}
+                </div>
               )
             })}
           </div>
         ) : (
           <div className="empty-state">Bu hafta {subjectLabel.toLocaleLowerCase('tr-TR')} için konu bazlı yanlış veya boş kaydı bulunmuyor.</div>
-        )}
-        {selectedTopic && (
-          <div className="weekly-topic-drilldown">
-            <div className="panel-heading">
-              <div><span className="section-kicker">SEÇİLİ KONU</span><h3>{selectedTopic}</h3></div>
-              <button className="weekly-current-button" type="button" onClick={() => setSelectedTopic('')}>Kapat</button>
-            </div>
-            {selectedTopicExams.length ? (
-              <div className="weekly-topic-exam-list">
-                {selectedTopicExams.map((exam) => (
-                  <button type="button" className="weekly-topic-exam" key={exam.id} onClick={() => onOpenExam(exam)}>
-                    <span><strong>{exam.name}</strong><small>{exam.subject} · {exam.date}</small></span>
-                    <span>{topicRows.filter((row) => row.exam_id === exam.id && row.topic_name === selectedTopic).reduce((sum, row) => sum + Number(row.wrong_count || 0), 0)} yanlış · {topicRows.filter((row) => row.exam_id === exam.id && row.topic_name === selectedTopic).reduce((sum, row) => sum + Number(row.blank_count || 0), 0)} boş <b>→</b></span>
-                  </button>
-                ))}
-              </div>
-            ) : <div className="empty-state">Bu konu için deneme kaydı bulunamadı.</div>}
-            {topicQuestionsLoading ? <div className="empty-state">İlgili sorular yükleniyor…</div> : topicQuestionError ? <div className="empty-state" role="alert">{topicQuestionError}</div> : topicQuestions.length ? (
-              <div className="weekly-topic-questions">
-                <h4>Bu haftaki ilgili soru kayıtları</h4>
-                {topicQuestions.map((question) => (
-                  <article className="weekly-topic-question" key={question.id}>
-                    <div className="weekly-topic-question-heading">
-                      <strong>{question.exam?.name || 'Deneme'} · Soru {question.question_number ?? '—'}</strong>
-                      <span className={`status-tag ${question.status === 'wrong' ? 'wrong-tag' : ''}`}>{question.status === 'wrong' ? 'Yanlış' : 'Boş'}</span>
-                    </div>
-                    <small>{question.error_type || 'Hata nedeni belirtilmedi'}</small>
-                    {question.note && <p>{question.note}</p>}
-                    {question.images?.length > 0 && (
-                      <div className="weekly-question-images">
-                        {question.images.map((image) => (
-                          <button type="button" key={image.id} onClick={() => setAnnotatingImage(image)} title="Geçici çizim alanında aç">
-                            <img src={image.url} alt={image.name || 'Soru görseli'} loading="lazy" />
-                          </button>
-                        ))}
-                      </div>
-                    )}
-                  </article>
-                ))}
-              </div>
-            ) : null}
-          </div>
         )}
       </section>
 
@@ -2522,12 +2655,8 @@ function monthLabelForUi(monthKey) {
 function MonthlyReportsPage({ exams, adminToken, onOpenExam }) {
   const [selectedMonth, setSelectedMonth] = useState(getCurrentMonthKey)
   const [archives, setArchives] = useState([])
-  const [report, setReport] = useState(null)
   const [archivesLoading, setArchivesLoading] = useState(true)
   const [savingReport, setSavingReport] = useState(false)
-  const [cleanupOpen, setCleanupOpen] = useState(false)
-  const [imageDeleteConfirmOpen, setImageDeleteConfirmOpen] = useState(false)
-  const [deletingImages, setDeletingImages] = useState(false)
   const [archiveDeleteConfirmOpen, setArchiveDeleteConfirmOpen] = useState(false)
   const [deletingArchive, setDeletingArchive] = useState(false)
   const [pageError, setPageError] = useState('')
@@ -2536,6 +2665,7 @@ function MonthlyReportsPage({ exams, adminToken, onOpenExam }) {
   const selectedMonthExams = useMemo(() => exams.filter((exam) => (
     String(exam.dateValue || '').startsWith(`${selectedMonth}-`)
   )), [exams, selectedMonth])
+  const report = archives.find((item) => item.month_key === selectedMonth)?.report_data || null
 
   useEffect(() => {
     let cancelled = false
@@ -2559,15 +2689,8 @@ function MonthlyReportsPage({ exams, adminToken, onOpenExam }) {
     return () => { cancelled = true }
   }, [])
 
-  useEffect(() => {
-    const saved = archives.find((item) => item.month_key === selectedMonth)
-    setReport(saved?.report_data || null)
-  }, [archives, selectedMonth])
-
   const handleSelectMonth = (monthKey) => {
     setSelectedMonth(monthKey)
-    setCleanupOpen(false)
-    setImageDeleteConfirmOpen(false)
     setArchiveDeleteConfirmOpen(false)
     setPageError('')
     setPageNotice('')
@@ -2597,7 +2720,7 @@ function MonthlyReportsPage({ exams, adminToken, onOpenExam }) {
         const batchIds = ids.slice(start, start + 200)
         const { data, error } = await supabase
           .from('da_topic_results')
-          .select('id, exam_id, topic_name, wrong_count, blank_count')
+          .select('id, exam_id, topic_name, wrong_count, blank_count, branch')
           .in('exam_id', batchIds)
         if (error) throw error
         topicRows.push(...(data || []))
@@ -2616,10 +2739,7 @@ function MonthlyReportsPage({ exams, adminToken, onOpenExam }) {
       }
       setArchives((current) => [archiveRow, ...current.filter((item) => item.month_key !== selectedMonth)]
         .sort((a, b) => String(b.month_key).localeCompare(String(a.month_key))))
-      setReport(archiveRow.report_data)
       downloadMonthlyReportDocx(archiveRow.report_data)
-      setCleanupOpen(true)
-      setImageDeleteConfirmOpen(false)
       setPageNotice(`${monthLabelForUi(selectedMonth)} raporu arşivlendi ve Word dosyası indirildi.`)
     } catch (error) {
       console.error('Aylık rapor oluşturulamadı:', error)
@@ -2639,21 +2759,6 @@ function MonthlyReportsPage({ exams, adminToken, onOpenExam }) {
     }
   }
 
-  const handleDeleteMonthImages = async () => {
-    if (!adminToken || deletingImages) return
-    setDeletingImages(true)
-    setPageError('')
-    try {
-      const result = await callAdminFunction('delete_month_images', { month_key: selectedMonth }, adminToken)
-      setPageNotice(`${monthLabelForUi(selectedMonth)} dönemi için ${result.deleted_images || 0} soru görseli silindi. Deneme, soru ve konu kayıtları korundu.`)
-      setImageDeleteConfirmOpen(false)
-      setCleanupOpen(false)
-    } catch (error) {
-      setPageError(error?.message || 'Soru görselleri silinemedi.')
-    } finally {
-      setDeletingImages(false)
-    }
-  }
   const handleDeleteMonthlyArchive = async () => {
   if (!adminToken || !report || deletingArchive) return
 
@@ -2672,10 +2777,7 @@ function MonthlyReportsPage({ exams, adminToken, onOpenExam }) {
       current.filter((item) => item.month_key !== selectedMonth)
     )
 
-    setReport(null)
     setArchiveDeleteConfirmOpen(false)
-    setCleanupOpen(false)
-    setImageDeleteConfirmOpen(false)
 
     setPageNotice(
       `${monthLabelForUi(selectedMonth)} raporu arşivden silindi. Deneme, soru, konu ve görsel kayıtları korundu.`
@@ -2784,36 +2886,6 @@ function MonthlyReportsPage({ exams, adminToken, onOpenExam }) {
       )}
 
       
-
-      {cleanupOpen && adminToken && (
-        <div className="monthly-modal-backdrop" role="presentation">
-          <section className="monthly-modal" role="dialog" aria-modal="true" aria-labelledby="monthly-cleanup-title">
-            <span className="section-kicker">RAPOR ARŞİVLENDİ</span>
-            <h2 id="monthly-cleanup-title">Son 1 aylık verileri silmek ister misiniz?</h2>
-            <p>Word raporu indirildi ve aylık özet veritabanına kaydedildi. İstersen seçtiğin ayın soru görsellerini silebilirsin. Deneme adları, tarihler, netler, doğru/yanlış/boş sayıları, konu analizleri ve soru kayıtları korunur.</p>
-            <div className="monthly-modal-actions vertical">
-              <button type="button" className="monthly-secondary-button" onClick={() => setCleanupOpen(false)}>Hayır, tüm verileri koru</button>
-              <button type="button" className="admin-action-button" onClick={() => setImageDeleteConfirmOpen(true)}>Evet, yalnızca soru görsellerini sil</button>
-            </div>
-            <small className="monthly-modal-footnote">Deneme ve soru kayıtlarının aylık toplu silinmesi bu sürümde kapalıdır. Önce yedekleme ve geri yükleme sistemini ayrıca test etmelisin.</small>
-          </section>
-        </div>
-      )}
-
-      {imageDeleteConfirmOpen && adminToken && (
-        <div className="monthly-modal-backdrop" role="presentation">
-          <section className="monthly-modal danger" role="dialog" aria-modal="true" aria-labelledby="monthly-delete-confirm-title">
-            <span className="section-kicker">GERİ ALINAMAZ İŞLEM</span>
-            <h2 id="monthly-delete-confirm-title">{monthLabelForUi(selectedMonth)} görselleri silinsin mi?</h2>
-            <p>Bu işlem seçilen aya ait soru görsellerini Storage alanından ve görsel kayıtlarını veritabanından kaldırır. Deneme, soru ve konu analiz kayıtları ile aylık rapor arşivi kalır. Görseller geri getirilemez.</p>
-            <div className="monthly-modal-actions">
-              <button type="button" className="monthly-secondary-button" onClick={() => setImageDeleteConfirmOpen(false)} disabled={deletingImages}>İptal</button>
-              <button type="button" className="monthly-danger-button" onClick={handleDeleteMonthImages} disabled={deletingImages}>{deletingImages ? 'Görseller siliniyor…' : 'Evet, görselleri sil'}</button>
-            </div>
-
-          </section>
-        </div>
-      )}
 
       {archiveDeleteConfirmOpen && adminToken && report && (
         <div className="monthly-modal-backdrop" role="presentation">
@@ -3695,6 +3767,18 @@ function ExamDetail({ exam, isAdmin, onAddImages, onAddQuestion, onDeleteImage, 
         <StatCard label="Yanlış" value={String(exam.wrong)} />
         <StatCard label="Boş" value={String(exam.blank)} />
       </section>
+      {isGeneralSubject(exam.sourceSubject || exam.subject) && (exam.branchResults || []).length === 0 && (
+        <div className="solve-alert">Bu genel deneme eski sürümde kaydedilmiş; geçmiş branş bazlı doğru/yanlış/boş ayrıntısı bulunmuyor. Bilgileri biliyorsan denemeyi düzenleyerek dört branşı ayrı ayrı ekleyebilirsin. Mevcut toplam kayıt değiştirilmedi.</div>
+      )}
+      {isGeneralSubject(exam.sourceSubject || exam.subject) && (exam.branchResults || []).length > 0 && (
+        <section className="detail-panel general-branch-results-panel">
+          <div className="panel-heading"><div><span className="section-kicker">GENEL DENEME</span><h2>Branş sonuçları</h2></div><span className="result-count">{exam.branchResults.length} branş</span></div>
+          <div className="table-wrap"><table>
+            <thead><tr><th>Branş</th><th>Net</th><th>Doğru</th><th>Yanlış</th><th>Boş</th></tr></thead>
+            <tbody>{exam.branchResults.map((item) => <tr key={item.branch}><th scope="row">{item.branch}</th><td>{Number(item.net || 0).toLocaleString('tr-TR', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</td><td>{item.correct}</td><td><span className="table-number wrong-number">{item.wrong}</span></td><td><span className="table-number blank-number">{item.blank}</span></td></tr>)}</tbody>
+          </table></div>
+        </section>
+      )}
 
       <section className="detail-panel">
         <div className="panel-heading">
@@ -3931,7 +4015,76 @@ function ImageFilePicker({ label, onFiles }) {
 }
 
 
+
+function TopicSelectionTable({ topics, value, onChange, name = 'question-topic-choice' }) {
+  const uniqueTopics = [...new Set((topics || []).map((item) => String(item || '').trim()).filter(Boolean))]
+  const query = String(value || '').trim().toLocaleLowerCase('tr-TR')
+  const rankedTopics = uniqueTopics.sort((a, b) => {
+    const left = a.toLocaleLowerCase('tr-TR')
+    const right = b.toLocaleLowerCase('tr-TR')
+    const score = (topic) => {
+      if (!query) return [3, 0]
+      if (topic.startsWith(query)) return [0, topic.length - query.length]
+      const matchingWord = topic.split(/\s+/).find((part) => part.startsWith(query))
+      if (matchingWord) return [1, matchingWord.length - query.length]
+      const matchIndex = topic.indexOf(query)
+      if (matchIndex >= 0) return [2, matchIndex]
+      return [3, 0]
+    }
+    const leftScore = score(left)
+    const rightScore = score(right)
+    return leftScore[0] - rightScore[0]
+      || leftScore[1] - rightScore[1]
+      || a.localeCompare(b, 'tr')
+  })
+
+  return (
+    <div className="question-topic-picker">
+      <div className="question-topic-picker-heading">
+        <strong>Kayıtlı konulardan seç</strong>
+        <span>{uniqueTopics.length} konu</span>
+      </div>
+      {uniqueTopics.length ? (
+        <div className="question-topic-choice-table-wrap">
+          <table className="question-topic-choice-table">
+            <thead><tr><th>Seç</th><th>Konu adı</th></tr></thead>
+            <tbody>
+              {rankedTopics.map((topicName) => (
+                <tr key={topicName} className={value === topicName ? 'selected-topic-choice' : ''}>
+                  <td>
+                    <input
+                      type="radio"
+                      name={name}
+                      value={topicName}
+                      checked={value === topicName}
+                      onChange={() => onChange(topicName)}
+                      aria-label={`${topicName} konusunu seç`}
+                    />
+                  </td>
+                  <td><button type="button" onClick={() => onChange(topicName)}>{topicName}</button></td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      ) : (
+        <p className="question-topic-picker-empty">Bu branşta henüz kayıtlı konu yok. Yeni konu adını aşağıdaki alana yazabilirsin.</p>
+      )}
+    </div>
+  )
+}
+
 function AddQuestionModal({ exam, onClose, onSave }) {
+  const actualSubject = exam.sourceSubject || exam.subject
+  const examType = examTypeForSubject(actualSubject)
+  const general = isGeneralSubject(actualSubject)
+  const branches = examType === 'AYT' ? AYT_BRANCHES : TYT_BRANCHES
+  const [branch, setBranch] = useState(general && branches.includes(exam.subject) ? exam.subject : branches[0])
+  const [topicSuggestions, setTopicSuggestions] = useState([])
+  const examTopicSuggestions = (exam.topics || [])
+    .filter((item) => !general || item.branch === branch)
+    .map((item) => item.name)
+  const topicOptions = [...new Set([...examTopicSuggestions, ...topicSuggestions])]
   const [number, setNumber] = useState('')
   const [topic, setTopic] = useState('')
   const [status, setStatus] = useState('wrong')
@@ -3942,6 +4095,17 @@ function AddQuestionModal({ exam, onClose, onSave }) {
   const [files, setFiles] = useState([])
   const [error, setError] = useState('')
   const [busy, setBusy] = useState(false)
+
+  useEffect(() => {
+    let active = true
+    const loadTopics = async () => {
+      const { data, error: queryError } = await supabase.from('da_topics')
+        .select('name').eq('exam_type', examType).eq('branch', branch).eq('is_active', true).order('name')
+      if (active) setTopicSuggestions(queryError ? [] : (data || []).map((item) => item.name))
+    }
+    void loadTopics()
+    return () => { active = false }
+  }, [examType, branch])
 
   const handleFiles = (fileList) => {
     const incoming = Array.from(fileList || [])
@@ -3969,6 +4133,7 @@ function AddQuestionModal({ exam, onClose, onSave }) {
     setBusy(true)
     try {
       await onSave({
+        branch,
         question_number: number ? Number(number) : null,
         topic_name: topic.trim(),
         status,
@@ -3989,82 +4154,29 @@ function AddQuestionModal({ exam, onClose, onSave }) {
     <div className="modal-backdrop" role="presentation" onMouseDown={(event) => { if (event.target === event.currentTarget && !busy) onClose() }}>
       <section className="modal-panel add-question-panel" role="dialog" aria-modal="true" aria-labelledby="add-question-title">
         <div className="modal-heading">
-          <div>
-            <span className="section-kicker">{exam.name}</span>
-            <h2 id="add-question-title">Yeni soru ve fotoğraf ekle</h2>
-          </div>
+          <div><span className="section-kicker">{exam.name}</span><h2 id="add-question-title">Yeni soru ve fotoğraf ekle</h2></div>
           <button className="modal-close-button" type="button" onClick={onClose} disabled={busy} aria-label="Kapat">×</button>
         </div>
         <form onSubmit={submit} className="admin-form">
+          {general && <label className="form-field"><span>Branş</span><select value={branch} onChange={(event) => { setBranch(event.target.value); setTopic('') }}>{branches.map((item) => <option key={item} value={item}>{item}</option>)}</select></label>}
+          <label className="form-field"><span>Soru numarası</span><input type="number" min="1" step="1" value={number} onChange={(event) => setNumber(event.target.value)} placeholder="Örn. 12" /></label>
+          <label className="form-field"><span>Konu (isteğe bağlı)</span><input type="text" maxLength={120} value={topic} onChange={(event) => setTopic(event.target.value)} placeholder="Tablodan seç veya yeni konu adı yaz" /></label>
+          <TopicSelectionTable topics={topicOptions} value={topic} onChange={setTopic} name="add-question-topic" />
           <div className="form-grid two-columns">
-            <label className="form-field">
-              <span>Soru numarası</span>
-              <input type="number" min="1" step="1" value={number} onChange={(event) => setNumber(event.target.value)} placeholder="Örn. 12" />
-            </label>
-            <label className="form-field">
-              <span>Konu</span>
-              <input type="text" maxLength={120} value={topic} onChange={(event) => setTopic(event.target.value)} placeholder="Örn. Fonksiyonlar" />
-            </label>
+            <label className="form-field"><span>Durum</span><select value={status} onChange={(event) => setStatus(event.target.value)}><option value="wrong">Yanlış</option><option value="blank">Boş</option></select></label>
+            <label className="form-field"><span>Hata nedeni</span><select value={errorType} onChange={(event) => setErrorType(event.target.value)}><option value="">Belirtilmedi</option><option value="Bilgi eksikliği">Bilgi eksikliği</option><option value="Dikkat hatası">Dikkat hatası</option><option value="İşlem hatası">İşlem hatası</option><option value="Süre yetmedi">Süre yetmedi</option><option value="Yorumlama hatası">Yorumlama hatası</option></select></label>
           </div>
-          <div className="form-grid two-columns">
-            <label className="form-field">
-              <span>Durum</span>
-              <select value={status} onChange={(event) => setStatus(event.target.value)}>
-                <option value="wrong">Yanlış</option>
-                <option value="blank">Boş</option>
-              </select>
-            </label>
-            <label className="form-field">
-              <span>Hata nedeni</span>
-              <select value={errorType} onChange={(event) => setErrorType(event.target.value)}>
-                <option value="">Belirtilmedi</option>
-                <option value="Bilgi eksikliği">Bilgi eksikliği</option>
-                <option value="Dikkat hatası">Dikkat hatası</option>
-                <option value="İşlem hatası">İşlem hatası</option>
-                <option value="Süre yetmedi">Süre yetmedi</option>
-                <option value="Yorumlama hatası">Yorumlama hatası</option>
-              </select>
-            </label>
-          </div>
-          <label className="form-field">
-            <span>Doğru şık</span>
-            <select value={correctOption} onChange={(event) => setCorrectOption(event.target.value)}>
-              <option value="">Henüz seçilmedi</option>
-              <option value="A">A şıkkı</option>
-              <option value="B">B şıkkı</option>
-              <option value="C">C şıkkı</option>
-              <option value="D">D şıkkı</option>
-              <option value="E">E şıkkı</option>
-            </select>
-          </label>
-          <label className="form-field">
-            <span>Kendi açıklamam</span>
-            <textarea rows="2" maxLength={2000} value={note} onChange={(event) => setNote(event.target.value)} placeholder="Bu soruyla ilgili notun…" />
-          </label>
+          <label className="form-field"><span>Doğru şık</span><select value={correctOption} onChange={(event) => setCorrectOption(event.target.value)}><option value="">Henüz seçilmedi</option>{['A', 'B', 'C', 'D', 'E'].map((item) => <option key={item} value={item}>{item} şıkkı</option>)}</select></label>
+          <label className="form-field"><span>Kendi açıklamam</span><textarea rows="3" maxLength={2000} value={note} onChange={(event) => setNote(event.target.value)} placeholder="Bu soruyla ilgili notun…" /></label>
           <section className="question-file-picker">
             <strong>Soru fotoğrafları</strong>
             <ImageFilePicker label="+ Bilgisayardan fotoğraf seç" onFiles={handleFiles} />
-            <small>{files.length} fotoğraf seçildi. Seçtiğin dosyalar kalite kaybı olmadan saklanır; PNG için yalnızca kayıpsız optimizasyon denenir.</small>
-            {files.length > 0 && (
-              <ul className="selected-file-list">
-                {files.map((file, index) => (
-                  <li key={`${file.name}-${index}`}>
-                    <span>{file.name} · {(file.size / 1024).toFixed(0)} KB</span>
-                    <button type="button" className="remove-row-button" onClick={() => setFiles((current) => current.filter((_, i) => i !== index))} aria-label="Fotoğrafı listeden çıkar">×</button>
-                  </li>
-                ))}
-              </ul>
-            )}
+            <small>{files.length} fotoğraf seçildi. Seçtiğin dosyalar mevcut fotoğraf yükleme akışıyla saklanır.</small>
+            {files.length > 0 && <ul className="selected-file-list">{files.map((file, index) => <li key={`${file.name}-${index}`}><span>{file.name} · {(file.size / 1024).toFixed(0)} KB</span><button type="button" className="remove-row-button" onClick={() => setFiles((current) => current.filter((_, i) => i !== index))} aria-label="Fotoğrafı listeden çıkar">×</button></li>)}</ul>}
           </section>
-          <label className="form-checkbox">
-            <input type="checkbox" checked={needsReview} onChange={(event) => setNeedsReview(event.target.checked)} />
-            <span>Tekrar çöz listesine ekle</span>
-          </label>
+          <label className="form-checkbox"><input type="checkbox" checked={needsReview} onChange={(event) => setNeedsReview(event.target.checked)} /><span>Tekrar çöz listesine ekle</span></label>
           {error && <div className="form-error" role="alert">{error}</div>}
-          <div className="modal-actions">
-            <button className="form-secondary-button" type="button" onClick={onClose} disabled={busy}>Vazgeç</button>
-            <button className="form-primary-button" type="submit" disabled={busy}>{busy ? 'Kaydediliyor…' : 'Soruyu ve fotoğrafları kaydet'}</button>
-          </div>
+          <div className="modal-actions"><button className="form-secondary-button" type="button" onClick={onClose} disabled={busy}>Vazgeç</button><button className="form-primary-button" type="submit" disabled={busy}>{busy ? 'Kaydediliyor…' : 'Soruyu ve fotoğrafları kaydet'}</button></div>
         </form>
       </section>
     </div>
@@ -4072,302 +4184,109 @@ function AddQuestionModal({ exam, onClose, onSave }) {
 }
 
 function StandaloneQuestionsModal({ onClose, onSave }) {
+  const [examType, setExamType] = useState('AYT')
+  const [branch, setBranch] = useState(AYT_BRANCHES[0])
+  const [topicSuggestions, setTopicSuggestions] = useState([])
   const createBlankQuestion = () => ({
-    rowId: createRowId(),
-    number: '',
-    topic: '',
-    note: '',
-    correctOption: '',
-    needsReview: true,
-    files: [],
+    rowId: createRowId(), number: '', topic: '', status: 'wrong', note: '',
+    correctOption: '', needsReview: true, files: [],
   })
-
   const [questions, setQuestions] = useState([createBlankQuestion()])
   const [error, setError] = useState('')
   const [busy, setBusy] = useState(false)
+  const branches = examType === 'AYT' ? AYT_BRANCHES : TYT_BRANCHES
 
-  const updateQuestion = (rowId, field, value) => {
-    setQuestions((current) =>
-      current.map((question) =>
-        question.rowId === rowId
-          ? { ...question, [field]: value }
-          : question
-      )
-    )
-  }
+  useEffect(() => {
+    let active = true
+    const loadTopics = async () => {
+      const { data, error: queryError } = await supabase.from('da_topics')
+        .select('name').eq('exam_type', examType).eq('branch', branch).eq('is_active', true).order('name')
+      if (active && !queryError) setTopicSuggestions((data || []).map((item) => item.name))
+    }
+    void loadTopics()
+    return () => { active = false }
+  }, [examType, branch])
+
+  const updateQuestion = (rowId, field, value) => setQuestions((current) =>
+    current.map((question) => question.rowId === rowId ? { ...question, [field]: value } : question))
 
   const addFiles = (rowId, fileList) => {
     const incoming = Array.from(fileList || [])
     if (!incoming.length) return
-
-    const invalid = incoming.find(
-      (file) => !ACCEPTED_IMAGE_TYPES.has(file.type)
-    )
-
-    if (invalid) {
-      setError(`${invalid.name}: Yalnızca JPG, PNG ve WebP dosyaları destekleniyor.`)
-      return
-    }
-
+    const invalid = incoming.find((file) => !ACCEPTED_IMAGE_TYPES.has(file.type))
+    if (invalid) { setError(`${invalid.name}: Yalnızca JPG, PNG ve WebP dosyaları destekleniyor.`); return }
     setError('')
-    setQuestions((current) =>
-      current.map((question) =>
-        question.rowId === rowId
-          ? { ...question, files: [...question.files, ...incoming] }
-          : question
-      )
-    )
+    setQuestions((current) => current.map((question) => question.rowId === rowId
+      ? { ...question, files: [...question.files, ...incoming] } : question))
   }
 
   const submit = async (event) => {
     event.preventDefault()
     setError('')
-
-    const filledQuestions = questions.filter(
-      (question) =>
-        question.number ||
-        question.topic.trim() ||
-        question.note.trim() ||
-        question.correctOption ||
-        question.files.length
-    )
-
-    if (!filledQuestions.length) {
-      setError('En az bir soru bilgisi veya fotoğraf eklemelisin.')
-      return
-    }
-
+    const filledQuestions = questions.filter((question) => question.number || question.topic.trim() || question.note.trim() || question.correctOption || question.files.length)
+    if (!filledQuestions.length) { setError('En az bir soru bilgisi veya fotoğraf eklemelisin.'); return }
     for (const question of filledQuestions) {
-      if (
-        question.number &&
-        (!Number.isSafeInteger(Number(question.number)) ||
-          Number(question.number) < 1)
-      ) {
-        setError('Soru numarası 1 veya daha büyük bir tam sayı olmalı.')
-        return
+      if (question.number && (!Number.isSafeInteger(Number(question.number)) || Number(question.number) < 1)) {
+        setError('Soru numarası 1 veya daha büyük bir tam sayı olmalı.'); return
       }
     }
-
     const questionPayload = filledQuestions.map((question) => ({
       client_ref: question.rowId,
+      exam_type: examType,
+      branch,
       question_number: question.number ? Number(question.number) : null,
       topic_name: question.topic.trim(),
+      status: question.status,
       note: question.note.trim(),
       correct_option: question.correctOption || null,
       needs_review: question.needsReview,
     }))
-
-    const questionFiles = filledQuestions
-      .filter((question) => question.files.length)
-      .map((question) => ({
-        clientRef: question.rowId,
-        files: question.files,
-      }))
-
+    const questionFiles = filledQuestions.filter((question) => question.files.length).map((question) => ({ clientRef: question.rowId, files: question.files }))
     setBusy(true)
-
-    try {
-      await onSave({
-        questions: questionPayload,
-        questionFiles,
-      })
-    } catch (saveError) {
-      setError(saveError?.message || 'Sorular kaydedilemedi.')
-    } finally {
-      setBusy(false)
-    }
+    try { await onSave({ questions: questionPayload, questionFiles }) }
+    catch (saveError) { setError(saveError?.message || 'Sorular kaydedilemedi.') }
+    finally { setBusy(false) }
   }
 
   return (
-    <div
-      className="modal-backdrop"
-      role="presentation"
-      onMouseDown={(event) => {
-        if (event.target === event.currentTarget && !busy) onClose()
-      }}
-    >
-      <section
-        className="modal-panel create-exam-panel"
-        role="dialog"
-        aria-modal="true"
-        aria-labelledby="standalone-questions-title"
-      >
+    <div className="modal-backdrop" role="presentation" onMouseDown={(event) => { if (event.target === event.currentTarget && !busy) onClose() }}>
+      <section className="modal-panel create-exam-panel" role="dialog" aria-modal="true" aria-labelledby="standalone-questions-title">
         <div className="modal-heading">
-          <div>
-            <span className="section-kicker">YÖNETİCİ İŞLEMİ</span>
-            <h2 id="standalone-questions-title">Sadece soru ekle</h2>
-          </div>
-          <button
-            className="modal-close-button"
-            type="button"
-            onClick={onClose}
-            disabled={busy}
-            aria-label="Kapat"
-          >
-            ×
-          </button>
+          <div><span className="section-kicker">YÖNETİCİ İŞLEMİ</span><h2 id="standalone-questions-title">Bağımsız soru arşivine ekle</h2></div>
+          <button className="modal-close-button" type="button" onClick={onClose} disabled={busy} aria-label="Kapat">×</button>
         </div>
-
         <form onSubmit={submit} className="admin-form">
+          <section className="form-section">
+            <div className="form-grid two-columns">
+              <label className="form-field"><span>Sınav türü</span><select value={examType} onChange={(event) => { const next = event.target.value; setExamType(next); setBranch((next === 'AYT' ? AYT_BRANCHES : TYT_BRANCHES)[0]) }}><option value="AYT">AYT</option><option value="TYT">TYT</option></select></label>
+              <label className="form-field"><span>Branş</span><select value={branch} onChange={(event) => setBranch(event.target.value)}>{branches.map((item) => <option key={item} value={item}>{item}</option>)}</select></label>
+            </div>
+            <p className="form-hint">Bu ekrandaki bütün bağımsız sorular seçtiğin branşa kaydedilir. Eski sınıflandırılmamış soruların kayıtlarına dokunulmaz.</p>
+          </section>
+          <datalist id="standalone-topic-suggestions">{topicSuggestions.map((item) => <option key={item} value={item} />)}</datalist>
           {questions.map((question, index) => (
             <section className="form-section" key={question.rowId}>
-              <div className="form-section-heading">
-                <h3>Soru {index + 1}</h3>
-                {questions.length > 1 && (
-                  <button
-                    className="remove-row-button"
-                    type="button"
-                    onClick={() =>
-                      setQuestions((current) =>
-                        current.filter((item) => item.rowId !== question.rowId)
-                      )
-                    }
-                    disabled={busy}
-                    aria-label="Soruyu kaldır"
-                  >
-                    ×
-                  </button>
-                )}
-              </div>
-
+              <div className="form-section-heading"><h3>Soru {index + 1}</h3>{questions.length > 1 && <button className="remove-row-button" type="button" onClick={() => setQuestions((current) => current.filter((item) => item.rowId !== question.rowId))} disabled={busy} aria-label="Soruyu kaldır">×</button>}</div>
               <div className="form-grid two-columns">
-                <label className="form-field">
-                  <span>Soru numarası</span>
-                  <input
-                    type="number"
-                    min="1"
-                    step="1"
-                    value={question.number}
-                    onChange={(event) =>
-                      updateQuestion(question.rowId, 'number', event.target.value)
-                    }
-                    placeholder="Örn. 12"
-                  />
-                </label>
-
-                <label className="form-field">
-                  <span>Konu</span>
-                  <input
-                    type="text"
-                    maxLength={120}
-                    value={question.topic}
-                    onChange={(event) =>
-                      updateQuestion(question.rowId, 'topic', event.target.value)
-                    }
-                    placeholder="Örn. Fonksiyonlar"
-                  />
-                </label>
+                <label className="form-field"><span>Soru numarası</span><input type="number" min="1" step="1" value={question.number} onChange={(event) => updateQuestion(question.rowId, 'number', event.target.value)} placeholder="Örn. 12" /></label>
+                <label className="form-field"><span>Konu (isteğe bağlı)</span><input type="text" list="standalone-topic-suggestions" maxLength={120} value={question.topic} onChange={(event) => updateQuestion(question.rowId, 'topic', event.target.value)} placeholder="Listeden seç veya yeni konu yaz" /></label>
               </div>
-
-              <label className="form-field">
-                <span>Doğru şık</span>
-                <select
-                  value={question.correctOption}
-                  onChange={(event) =>
-                    updateQuestion(question.rowId, 'correctOption', event.target.value)
-                  }
-                >
-                  <option value="">Henüz seçilmedi</option>
-                  <option value="A">A şıkkı</option>
-                  <option value="B">B şıkkı</option>
-                  <option value="C">C şıkkı</option>
-                  <option value="D">D şıkkı</option>
-                  <option value="E">E şıkkı</option>
-                </select>
-              </label>
-
-              <label className="form-field">
-                <span>Kendi notum</span>
-                <textarea
-                  rows="2"
-                  maxLength={2000}
-                  value={question.note}
-                  onChange={(event) =>
-                    updateQuestion(question.rowId, 'note', event.target.value)
-                  }
-                  placeholder="Soruyla ilgili açıklaman..."
-                />
-              </label>
-
+              <div className="form-grid two-columns">
+                <label className="form-field"><span>Soru durumu</span><select value={question.status} onChange={(event) => updateQuestion(question.rowId, 'status', event.target.value)}><option value="wrong">Yanlış</option><option value="blank">Boş</option></select></label>
+                <label className="form-field"><span>Doğru şık</span><select value={question.correctOption} onChange={(event) => updateQuestion(question.rowId, 'correctOption', event.target.value)}><option value="">Henüz seçilmedi</option>{['A','B','C','D','E'].map((item) => <option key={item} value={item}>{item} şıkkı</option>)}</select></label>
+              </div>
+              <label className="form-field"><span>Kendi açıklamam</span><textarea rows="2" maxLength={2000} value={question.note} onChange={(event) => updateQuestion(question.rowId, 'note', event.target.value)} /></label>
               <div className="question-file-picker">
-                <strong>Soru fotoğrafları</strong>
-                <ImageFilePicker
-                  label="+ Bilgisayardan fotoğraf seç"
-                  onFiles={(files) => addFiles(question.rowId, files)}
-                />
-                <small>{question.files.length} fotoğraf seçildi.</small>
-
-                {question.files.length > 0 && (
-                  <ul className="selected-file-list">
-                    {question.files.map((file, fileIndex) => (
-                      <li key={`${file.name}-${fileIndex}`}>
-                        <span>
-                          {file.name} · {(file.size / 1024).toFixed(0)} KB
-                        </span>
-                        <button
-                          type="button"
-                          className="remove-row-button"
-                          onClick={() =>
-                            updateQuestion(
-                              question.rowId,
-                              'files',
-                              question.files.filter((_, i) => i !== fileIndex)
-                            )
-                          }
-                          disabled={busy}
-                          aria-label="Fotoğrafı kaldır"
-                        >
-                          ×
-                        </button>
-                      </li>
-                    ))}
-                  </ul>
-                )}
+                <ImageFilePicker label="+ Bilgisayardan soru fotoğrafı seç" onFiles={(files) => addFiles(question.rowId, files)} />
+                <small>{question.files.length} fotoğraf seçildi · Orijinal fotoğraf kalitesi korunur.</small>
+                {question.files.length > 0 && <ul className="selected-file-list">{question.files.map((file, fileIndex) => <li key={`${file.name}-${fileIndex}`}><span>{file.name} · {(file.size / 1024).toFixed(0)} KB</span><button type="button" className="remove-row-button" onClick={() => updateQuestion(question.rowId, 'files', question.files.filter((_, i) => i !== fileIndex))} aria-label="Fotoğrafı kaldır">×</button></li>)}</ul>}
               </div>
-
-              <label className="form-checkbox">
-                <input
-                  type="checkbox"
-                  checked={question.needsReview}
-                  onChange={(event) =>
-                    updateQuestion(
-                      question.rowId,
-                      'needsReview',
-                      event.target.checked
-                    )
-                  }
-                />
-                <span>Tekrar çöz listesine ekle</span>
-              </label>
+              <label className="form-checkbox"><input type="checkbox" checked={question.needsReview} onChange={(event) => updateQuestion(question.rowId, 'needsReview', event.target.checked)} /><span>Tekrar çöz listesine ekle</span></label>
             </section>
           ))}
-
-          <button
-            className="form-secondary-button"
-            type="button"
-            onClick={() =>
-              setQuestions((current) => [...current, createBlankQuestion()])
-            }
-            disabled={busy}
-          >
-            + Başka soru ekle
-          </button>
-
+          <button className="form-secondary-button" type="button" onClick={() => setQuestions((current) => [...current, createBlankQuestion()])} disabled={busy}>+ Başka soru ekle</button>
           {error && <div className="form-error" role="alert">{error}</div>}
-
-          <div className="modal-actions">
-            <button
-              className="form-secondary-button"
-              type="button"
-              onClick={onClose}
-              disabled={busy}
-            >
-              Vazgeç
-            </button>
-            <button className="form-primary-button" type="submit" disabled={busy}>
-              {busy ? 'Kaydediliyor…' : 'Soruları kaydet'}
-            </button>
-          </div>
+          <div className="modal-actions"><button className="form-secondary-button" type="button" onClick={onClose} disabled={busy}>Vazgeç</button><button className="form-primary-button" type="submit" disabled={busy}>{busy ? 'Kaydediliyor…' : 'Soruları kaydet'}</button></div>
         </form>
       </section>
     </div>
@@ -4375,8 +4294,9 @@ function StandaloneQuestionsModal({ onClose, onSave }) {
 }
 
 function EditExamModal({ exam, onClose, onSave }) {
+  const actualSubject = exam.sourceSubject || exam.subject
   const [form, setForm] = useState({
-    subject: exam.subject,
+    subject: actualSubject,
     title: exam.name,
     examDate: exam.dateValue || todayDateValue(),
     correct: String(exam.correct),
@@ -4384,59 +4304,87 @@ function EditExamModal({ exam, onClose, onSave }) {
     blank: String(exam.blank),
     notes: exam.notes || '',
   })
+  const [branchScores, setBranchScores] = useState(() => Object.fromEntries(
+    [...AYT_BRANCHES, ...TYT_BRANCHES].map((branch) => {
+      const result = (exam.branchResults || []).find((item) => item.branch === branch)
+      return [branch, { correct: String(result?.correct ?? 0), wrong: String(result?.wrong ?? 0), blank: String(result?.blank ?? 0) }]
+    }),
+  ))
   const [topics, setTopics] = useState(() => (exam.topics || []).map((topic) => ({
-    rowId: topic.id || createRowId(),
-    name: topic.name,
-    wrong: String(topic.wrong ?? 0),
-    blank: String(topic.blank ?? 0),
+    rowId: topic.id || createRowId(), id: topic.id || null, name: topic.name,
+    branch: topic.branch || (isGeneralSubject(actualSubject) ? '' : actualSubject),
+    wrong: String(topic.wrong ?? 0), blank: String(topic.blank ?? 0),
   })))
+  const [topicSuggestions, setTopicSuggestions] = useState([])
+  const [confirmHistoricalBranchScores, setConfirmHistoricalBranchScores] = useState(false)
   const [error, setError] = useState('')
   const [busy, setBusy] = useState(false)
-  const currentNet = (Number(form.correct || 0) - Number(form.wrong || 0) / 4).toFixed(2).replace('.', ',')
+  const general = isGeneralSubject(form.subject)
+  const legacyGeneralMissingBranches = isGeneralSubject(actualSubject) && (exam.branchResults || []).length !== 4
+  const examType = examTypeForSubject(form.subject)
+  const branches = examType === 'AYT' ? AYT_BRANCHES : TYT_BRANCHES
+  const branchTotals = branches.reduce((total, branch) => {
+    const value = branchScores[branch] || { correct: '0', wrong: '0', blank: '0' }
+    total.correct += Number(value.correct || 0)
+    total.wrong += Number(value.wrong || 0)
+    total.blank += Number(value.blank || 0)
+    return total
+  }, { correct: 0, wrong: 0, blank: 0 })
+  const counts = general ? branchTotals : { correct: Number(form.correct || 0), wrong: Number(form.wrong || 0), blank: Number(form.blank || 0) }
+  const currentNet = (counts.correct - counts.wrong / 4).toFixed(2).replace('.', ',')
+
+  useEffect(() => {
+    let active = true
+    const loadTopics = async () => {
+      const { data, error: queryError } = await supabase.from('da_topics')
+        .select('name, branch').eq('exam_type', examType).eq('is_active', true).order('name')
+      if (active) setTopicSuggestions(queryError ? [] : (data || []))
+    }
+    void loadTopics()
+    return () => { active = false }
+  }, [examType])
 
   const setField = (field, value) => setForm((current) => ({ ...current, [field]: value }))
-  const updateTopic = (rowId, field, value) => {
-    setTopics((current) => current.map((topic) => topic.rowId === rowId ? { ...topic, [field]: value } : topic))
-  }
+  const setBranchScore = (branch, field, value) => setBranchScores((current) => ({ ...current, [branch]: { ...(current[branch] || {}), [field]: value } }))
+  const updateTopic = (rowId, field, value) => setTopics((current) => current.map((topic) => topic.rowId === rowId ? { ...topic, [field]: value } : topic))
 
   const submit = async (event) => {
     event.preventDefault()
     setError('')
-
-    if (!form.title.trim()) {
-      setError('Deneme adı boş bırakılamaz.')
-      return
+    if (!form.title.trim()) { setError('Deneme adı boş bırakılamaz.'); return }
+    if (!form.examDate) { setError('Deneme tarihi seçmelisin.'); return }
+    if ([counts.correct, counts.wrong, counts.blank].some((value) => !Number.isSafeInteger(value) || value < 0)) {
+      setError('Doğru, yanlış ve boş sayıları sıfır veya daha büyük tam sayı olmalı.'); return
     }
-    if (!form.examDate) {
-      setError('Deneme tarihi seçmelisin.')
-      return
+    if (general && branches.some((branch) => ['correct', 'wrong', 'blank'].some((field) => {
+      const value = Number(branchScores[branch]?.[field] ?? 0)
+      return !Number.isSafeInteger(value) || value < 0
+    }))) {
+      setError('Her branşın doğru, yanlış ve boş sayıları sıfır veya daha büyük tam sayı olmalı.'); return
     }
-    const counts = ['correct', 'wrong', 'blank'].map((key) => Number(form[key]))
-    if (counts.some((value) => !Number.isSafeInteger(value) || value < 0)) {
-      setError('Doğru, yanlış ve boş sayıları sıfır veya daha büyük tam sayı olmalı.')
-      return
-    }
-
-    const existingTopicIds = new Set((exam.topics || []).map((topic) => String(topic.id)))
-    const topicPayload = topics
-      .filter((topic) => topic.name.trim())
-      .map((topic) => ({
-        id: existingTopicIds.has(String(topic.rowId)) ? topic.rowId : null,
-        topic_name: topic.name.trim(),
-        wrong_count: Number(topic.wrong || 0),
-        blank_count: Number(topic.blank || 0),
-      }))
-
-    const topicNames = topicPayload.map((topic) => topic.topic_name.toLocaleLowerCase('tr-TR'))
-    if (new Set(topicNames).size !== topicNames.length) {
-      setError('Aynı konu adını birden fazla kez ekleyemezsin.')
-      return
+    if (legacyGeneralMissingBranches && form.subject === actualSubject && !confirmHistoricalBranchScores) {
+      setError('Bu eski genel denemede branş bazlı sonuç bulunmuyor. Kaydetmeden önce dört branşın sayılarını kontrol edip onaylamalısın.'); return
     }
 
-    if (topicPayload.some((topic) => !Number.isSafeInteger(topic.wrong_count) || topic.wrong_count < 0 || !Number.isSafeInteger(topic.blank_count) || topic.blank_count < 0)) {
-      setError('Konu yanlış ve boş sayıları sıfır veya daha büyük tam sayı olmalı.')
-      return
+    const topicPayload = topics.filter((topic) => topic.name.trim()).map((topic) => ({
+      id: topic.id,
+      branch: general ? topic.branch : form.subject,
+      topic_name: topic.name.trim(),
+      wrong_count: Number(topic.wrong || 0),
+      blank_count: Number(topic.blank || 0),
+    }))
+    if (topicPayload.some((topic) => !branches.includes(topic.branch) || !Number.isSafeInteger(topic.wrong_count) || topic.wrong_count < 0 || !Number.isSafeInteger(topic.blank_count) || topic.blank_count < 0)) {
+      setError('Konu branşı ve yanlış/boş sayıları geçersiz.'); return
     }
+    const topicNames = topicPayload.map((topic) => `${topic.branch}::${topic.topic_name.toLowerCase()}`)
+    if (new Set(topicNames).size !== topicNames.length) { setError('Aynı branşta aynı konu birden fazla kez eklenemez.'); return }
+
+    const branchResults = general ? branches.map((branch) => ({
+      branch,
+      correct_count: Number(branchScores[branch]?.correct || 0),
+      wrong_count: Number(branchScores[branch]?.wrong || 0),
+      blank_count: Number(branchScores[branch]?.blank || 0),
+    })) : []
 
     setBusy(true)
     try {
@@ -4445,10 +4393,11 @@ function EditExamModal({ exam, onClose, onSave }) {
           subject: form.subject,
           title: form.title.trim(),
           exam_date: form.examDate,
-          correct_count: counts[0],
-          wrong_count: counts[1],
-          blank_count: counts[2],
+          correct_count: counts.correct,
+          wrong_count: counts.wrong,
+          blank_count: counts.blank,
           notes: form.notes.trim(),
+          branch_results: branchResults,
         },
         topics: topicPayload,
       })
@@ -4459,66 +4408,52 @@ function EditExamModal({ exam, onClose, onSave }) {
     }
   }
 
+  const addTopic = () => setTopics((current) => [...current, {
+    rowId: createRowId(), id: null, name: '', branch: form.subject === 'TYT Genel' ? TYT_BRANCHES[0] : form.subject === 'AYT Genel' ? AYT_BRANCHES[0] : form.subject,
+    wrong: '0', blank: '0',
+  }])
+
   return (
     <div className="modal-backdrop" role="presentation" onMouseDown={(event) => { if (event.target === event.currentTarget && !busy) onClose() }}>
       <section className="modal-panel create-exam-panel" role="dialog" aria-modal="true" aria-labelledby="edit-exam-title">
-        <div className="modal-heading">
-          <div><span className="section-kicker">YÖNETİCİ İŞLEMİ</span><h2 id="edit-exam-title">Denemeyi düzenle</h2></div>
-          <button className="modal-close-button" type="button" onClick={onClose} disabled={busy} aria-label="Kapat">×</button>
-        </div>
+        <div className="modal-heading"><div><span className="section-kicker">YÖNETİCİ İŞLEMİ</span><h2 id="edit-exam-title">Denemeyi düzenle</h2></div><button className="modal-close-button" type="button" onClick={onClose} disabled={busy} aria-label="Kapat">×</button></div>
         <form onSubmit={submit} className="admin-form">
           <div className="form-grid two-columns">
-            <label className="form-field">
-              <span>Ders</span>
-              <select value={form.subject} onChange={(event) => setField('subject', event.target.value)}>
-                {subjects.map((subject) => <option key={subject} value={subject}>{subject}</option>)}
-              </select>
-            </label>
-            <label className="form-field">
-              <span>Deneme tarihi</span>
-              <input type="date" value={form.examDate} onChange={(event) => setField('examDate', event.target.value)} required />
-            </label>
+            <label className="form-field"><span>Ders</span><select value={form.subject} onChange={(event) => {
+              const subject = event.target.value
+              setField('subject', subject)
+              const nextBranches = subject.startsWith('AYT') ? AYT_BRANCHES : TYT_BRANCHES
+              const defaultBranch = subject === 'AYT Genel' ? AYT_BRANCHES[0] : subject === 'TYT Genel' ? TYT_BRANCHES[0] : subject
+              setTopics((current) => current.map((topic) => ({ ...topic, branch: nextBranches.includes(topic.branch) ? topic.branch : defaultBranch })))
+            }}>{subjects.map((subject) => <option key={subject} value={subject}>{subject}</option>)}</select></label>
+            <label className="form-field"><span>Deneme tarihi</span><input type="date" value={form.examDate} onChange={(event) => setField('examDate', event.target.value)} required /></label>
           </div>
-          <label className="form-field">
-            <span>Deneme adı</span>
-            <input type="text" maxLength={120} value={form.title} onChange={(event) => setField('title', event.target.value)} required />
-          </label>
+          <label className="form-field"><span>Deneme adı</span><input type="text" maxLength={120} value={form.title} onChange={(event) => setField('title', event.target.value)} required /></label>
           <section className="form-section">
-            <div className="form-section-heading"><h3>Deneme sonucu</h3><span className="net-preview">Net: {currentNet}</span></div>
-            <div className="form-grid three-columns">
-              <label className="form-field"><span>Doğru</span><input type="number" min="0" step="1" required value={form.correct} onChange={(event) => setField('correct', event.target.value)} /></label>
-              <label className="form-field"><span>Yanlış</span><input type="number" min="0" step="1" required value={form.wrong} onChange={(event) => setField('wrong', event.target.value)} /></label>
-              <label className="form-field"><span>Boş</span><input type="number" min="0" step="1" required value={form.blank} onChange={(event) => setField('blank', event.target.value)} /></label>
-            </div>
+            <div className="form-section-heading"><h3>{general ? 'Branş sonuçları' : 'Deneme sonucu'}</h3><span className="net-preview">Toplam net: {currentNet}</span></div>
+            {general ? <div className="branch-score-list">{branches.map((branch) => <div className="branch-score-card" key={branch}><strong>{branch}</strong><div className="form-grid three-columns">{['correct', 'wrong', 'blank'].map((field) => <label className="form-field" key={field}><span>{field === 'correct' ? 'Doğru' : field === 'wrong' ? 'Yanlış' : 'Boş'}</span><input type="number" min="0" step="1" value={branchScores[branch]?.[field] ?? '0'} onChange={(event) => setBranchScore(branch, field, event.target.value)} /></label>)}</div></div>)}<div className="form-hint">Toplam doğru {counts.correct} · yanlış {counts.wrong} · boş {counts.blank}. Toplam değerler branşlardan otomatik hesaplanır.</div>{legacyGeneralMissingBranches && form.subject === actualSubject && <div className="legacy-score-confirmation"><strong>Eski kayıt uyarısı:</strong> Bu genel deneme kaydedildiğinde branş ayrıntıları tutulmamış. Eski toplamlar korunuyor; aşağıdaki alanlar başlangıçta sıfırdır. Eski deneme bilgilerini kontrol edip dört branşı doldurmadan kaydetme.<label className="form-checkbox"><input type="checkbox" checked={confirmHistoricalBranchScores} onChange={(event) => setConfirmHistoricalBranchScores(event.target.checked)} /><span>Dört branşın doğru, yanlış ve boş sayılarını kontrol ederek girdim.</span></label></div>}</div>
+              : <div className="form-grid three-columns"><label className="form-field"><span>Doğru</span><input type="number" min="0" step="1" required value={form.correct} onChange={(event) => setField('correct', event.target.value)} /></label><label className="form-field"><span>Yanlış</span><input type="number" min="0" step="1" required value={form.wrong} onChange={(event) => setField('wrong', event.target.value)} /></label><label className="form-field"><span>Boş</span><input type="number" min="0" step="1" required value={form.blank} onChange={(event) => setField('blank', event.target.value)} /></label></div>}
           </section>
           <section className="form-section">
-            <div className="form-section-heading">
-              <div><h3>Konu dağılımı</h3><p>Mevcut konuları güncelleyebilir veya yenilerini ekleyebilirsin.</p></div>
-              <button className="form-secondary-button compact-button" type="button" onClick={() => setTopics((current) => [...current, { rowId: createRowId(), name: '', wrong: '0', blank: '0' }])}>+ Konu ekle</button>
-            </div>
-            {topics.length ? (
-              <div className="dynamic-row-list">
-                {topics.map((topic) => (
-                  <div className="topic-input-row" key={topic.rowId}>
-                    <input aria-label="Konu adı" type="text" maxLength={120} placeholder="Konu adı" value={topic.name} onChange={(event) => updateTopic(topic.rowId, 'name', event.target.value)} />
-                    <input aria-label="Yanlış sayısı" type="number" min="0" step="1" placeholder="Yanlış" value={topic.wrong} onChange={(event) => updateTopic(topic.rowId, 'wrong', event.target.value)} />
-                    <input aria-label="Boş sayısı" type="number" min="0" step="1" placeholder="Boş" value={topic.blank} onChange={(event) => updateTopic(topic.rowId, 'blank', event.target.value)} />
-                    <button className="remove-row-button" type="button" onClick={() => setTopics((current) => current.filter((item) => item.rowId !== topic.rowId))} aria-label="Konuyu kaldır">×</button>
-                  </div>
-                ))}
+            <div className="form-section-heading"><div><h3>Konu dağılımı</h3><p>Mevcut konuları güncelleyebilir veya yeni konu ekleyebilirsin.</p></div><button className="form-secondary-button compact-button" type="button" onClick={addTopic} disabled={busy}>+ Konu ekle</button></div>
+            {topics.length ? <div className="dynamic-row-list">{topics.map((topic) => {
+              const topicBranch = general ? topic.branch : form.subject
+              return <div className="topic-input-entry" key={topic.rowId}>
+                <div className="topic-input-row topic-input-row-extended">
+                  {general && <select aria-label="Konu branşı" value={topic.branch} onChange={(event) => updateTopic(topic.rowId, 'branch', event.target.value)}><option value="" disabled>Branş seç</option>{branches.map((item) => <option key={item} value={item}>{item}</option>)}</select>}
+                  <input aria-label="Konu adı" type="text" maxLength={120} placeholder="Konu adı" value={topic.name} onChange={(event) => updateTopic(topic.rowId, 'name', event.target.value)} />
+                  <input aria-label="Yanlış sayısı" type="number" min="0" step="1" placeholder="Yanlış" value={topic.wrong} onChange={(event) => updateTopic(topic.rowId, 'wrong', event.target.value)} />
+                  <input aria-label="Boş sayısı" type="number" min="0" step="1" placeholder="Boş" value={topic.blank} onChange={(event) => updateTopic(topic.rowId, 'blank', event.target.value)} />
+                  <button className="remove-row-button" type="button" onClick={() => setTopics((current) => current.filter((item) => item.rowId !== topic.rowId))} aria-label="Konuyu kaldır">×</button>
+                </div>
+                <TopicSelectionTable topics={topicSuggestions.filter((item) => item.branch === topicBranch).map((item) => item.name)} value={topic.name} onChange={(value) => updateTopic(topic.rowId, 'name', value)} name={`edit-exam-topic-choice-${topic.rowId}`} />
               </div>
-            ) : <div className="form-hint">Konu kaydı yok. Eklemek için “Konu ekle” düğmesini kullan.</div>}
+            })}</div> : <div className="form-hint">Konu kaydı yok. Eklemek için “Konu ekle” düğmesini kullan.</div>}
           </section>
-          <label className="form-field">
-            <span>Notlar</span>
-            <textarea rows="3" maxLength={4000} value={form.notes} onChange={(event) => setField('notes', event.target.value)} />
-          </label>
-          <div className="form-hint">Bu işlem soru kayıtlarını ve yüklenmiş fotoğrafları değiştirmez.</div>
+          <label className="form-field"><span>Notlar</span><textarea rows="3" maxLength={4000} value={form.notes} onChange={(event) => setField('notes', event.target.value)} /></label>
+          <div className="form-hint">Bu işlem tek tek soru kayıtlarını ve yüklenmiş fotoğrafları değiştirmez.</div>
           {error && <div className="form-error" role="alert">{error}</div>}
-          <div className="modal-actions">
-            <button className="form-secondary-button" type="button" onClick={onClose} disabled={busy}>Vazgeç</button>
-            <button className="form-primary-button" type="submit" disabled={busy}>{busy ? 'Kaydediliyor…' : 'Değişiklikleri kaydet'}</button>
-          </div>
+          <div className="modal-actions"><button className="form-secondary-button" type="button" onClick={onClose} disabled={busy}>Vazgeç</button><button className="form-primary-button" type="submit" disabled={busy}>{busy ? 'Kaydediliyor…' : 'Değişiklikleri kaydet'}</button></div>
         </form>
       </section>
     </div>
@@ -4527,248 +4462,193 @@ function EditExamModal({ exam, onClose, onSave }) {
 
 function CreateExamModal({ onClose, onSave, onOpenStandalone }) {
   const [form, setForm] = useState({
-    subject: subjects[0],
-    title: '',
-    examDate: todayDateValue(),
-    correct: '0',
-    wrong: '0',
-    blank: '0',
-    notes: '',
+    subject: 'AYT Matematik', title: '', examDate: todayDateValue(),
+    correct: '0', wrong: '0', blank: '0', notes: '',
   })
+  const [branchScores, setBranchScores] = useState(() => Object.fromEntries(
+    [...AYT_BRANCHES, ...TYT_BRANCHES].map((branch) => [branch, { correct: '0', wrong: '0', blank: '0' }]),
+  ))
   const [topics, setTopics] = useState([])
   const [questions, setQuestions] = useState([])
+  const [topicSuggestions, setTopicSuggestions] = useState([])
   const [error, setError] = useState('')
   const [busy, setBusy] = useState(false)
+  const general = isGeneralSubject(form.subject)
+  const examType = examTypeForSubject(form.subject)
+  const branches = examType === 'AYT' ? AYT_BRANCHES : TYT_BRANCHES
+  const branchTotals = branches.reduce((total, branch) => {
+    const values = branchScores[branch] || { correct: '0', wrong: '0', blank: '0' }
+    total.correct += Number(values.correct || 0)
+    total.wrong += Number(values.wrong || 0)
+    total.blank += Number(values.blank || 0)
+    return total
+  }, { correct: 0, wrong: 0, blank: 0 })
+  const counts = general ? branchTotals : { correct: Number(form.correct || 0), wrong: Number(form.wrong || 0), blank: Number(form.blank || 0) }
+  const currentNet = (counts.correct - counts.wrong / 4).toFixed(2).replace('.', ',')
+
+  useEffect(() => {
+    let active = true
+    const loadTopics = async () => {
+      const { data, error: queryError } = await supabase.from('da_topics')
+        .select('name, branch').eq('exam_type', examType).eq('is_active', true).order('name')
+      if (active && !queryError) setTopicSuggestions(data || [])
+      if (active && queryError) setTopicSuggestions([])
+    }
+    void loadTopics()
+    return () => { active = false }
+  }, [examType])
 
   const setField = (field, value) => setForm((current) => ({ ...current, [field]: value }))
-  const currentNet = (Number(form.correct || 0) - Number(form.wrong || 0) / 4).toFixed(2).replace('.', ',')
-
-  const updateTopic = (rowId, field, value) => {
-    setTopics((current) => current.map((topic) => topic.rowId === rowId ? { ...topic, [field]: value } : topic))
-  }
-  const updateQuestion = (rowId, field, value) => {
-    setQuestions((current) => current.map((question) => question.rowId === rowId ? { ...question, [field]: value } : question))
-  }
+  const setBranchScore = (branch, field, value) => setBranchScores((current) => ({
+    ...current, [branch]: { ...(current[branch] || {}), [field]: value },
+  }))
+  const updateTopic = (rowId, field, value) => setTopics((current) => current.map((topic) => topic.rowId === rowId ? { ...topic, [field]: value } : topic))
+  const updateQuestion = (rowId, field, value) => setQuestions((current) => current.map((question) => question.rowId === rowId ? { ...question, [field]: value } : question))
 
   const addQuestionFiles = (rowId, fileList) => {
     const incoming = Array.from(fileList || [])
     if (!incoming.length) return
     const invalidType = incoming.find((file) => !ACCEPTED_IMAGE_TYPES.has(file.type))
-    if (invalidType) {
-      setError(`${invalidType.name}: Yalnızca JPG, PNG veya WebP dosyaları kabul edilir.`)
-      return
-    }
+    if (invalidType) { setError(`${invalidType.name}: Yalnızca JPG, PNG veya WebP dosyaları kabul edilir.`); return }
     setError('')
-    setQuestions((current) => current.map((question) => question.rowId === rowId
-      ? { ...question, files: [...question.files, ...incoming] }
-      : question))
+    setQuestions((current) => current.map((question) => question.rowId === rowId ? { ...question, files: [...question.files, ...incoming] } : question))
   }
-
-  const removeQuestionFile = (rowId, fileIndex) => {
-    setQuestions((current) => current.map((question) => question.rowId === rowId
-      ? { ...question, files: question.files.filter((_, index) => index !== fileIndex) }
-      : question))
-  }
+  const removeQuestionFile = (rowId, fileIndex) => setQuestions((current) => current.map((question) => question.rowId === rowId ? { ...question, files: question.files.filter((_, index) => index !== fileIndex) } : question))
 
   const submit = async (event) => {
     event.preventDefault()
     setError('')
-
-    if (!form.title.trim()) {
-      setError('Deneme adı boş bırakılamaz.')
-      return
+    if (!form.title.trim()) { setError('Deneme adı boş bırakılamaz.'); return }
+    if (!form.examDate) { setError('Deneme tarihi seçmelisin.'); return }
+    if ([counts.correct, counts.wrong, counts.blank].some((value) => !Number.isSafeInteger(value) || value < 0)) {
+      setError('Doğru, yanlış ve boş sayıları sıfır veya daha büyük tam sayı olmalı.'); return
     }
-
-    const counts = ['correct', 'wrong', 'blank'].map((key) => Number(form[key]))
-    if (counts.some((value) => !Number.isSafeInteger(value) || value < 0)) {
-      setError('Doğru, yanlış ve boş sayıları sıfır veya daha büyük tam sayı olmalı.')
-      return
+    if (general) {
+      for (const branch of branches) {
+        const values = branchScores[branch] || {}
+        if (['correct', 'wrong', 'blank'].some((key) => !Number.isSafeInteger(Number(values[key] || 0)) || Number(values[key] || 0) < 0)) {
+          setError(`${branch} için doğru, yanlış ve boş sayıları tam sayı olmalı.`); return
+        }
+      }
     }
-
-    const topicPayload = topics
-      .filter((topic) => topic.name.trim())
-      .map((topic) => ({
-        topic_name: topic.name.trim(),
-        wrong_count: Number(topic.wrong || 0),
-        blank_count: Number(topic.blank || 0),
-      }))
-
+    const topicPayload = topics.filter((topic) => topic.name.trim()).map((topic) => ({
+      branch: general ? topic.branch : form.subject,
+      topic_name: topic.name.trim(), wrong_count: Number(topic.wrong || 0), blank_count: Number(topic.blank || 0),
+    }))
+    if (topicPayload.some((topic) => !branches.includes(topic.branch) || !Number.isSafeInteger(topic.wrong_count) || topic.wrong_count < 0 || !Number.isSafeInteger(topic.blank_count) || topic.blank_count < 0)) {
+      setError('Konu branşı ve yanlış/boş sayıları geçersiz.'); return
+    }
     const questionPayload = questions
       .filter((question) => question.number !== '' || question.topic.trim() || question.errorType || question.note.trim() || question.correctOption || question.files.length > 0)
       .map((question) => ({
         client_ref: question.rowId,
+        branch: general ? question.branch : form.subject,
         question_number: question.number === '' ? null : Number(question.number),
-        topic_name: question.topic.trim(),
-        status: question.status,
-        error_type: question.errorType,
-        note: question.note.trim(),
-        correct_option: question.correctOption || null,
-        needs_review: question.needsReview,
+        topic_name: question.topic.trim(), status: question.status, error_type: question.errorType,
+        note: question.note.trim(), correct_option: question.correctOption || null, needs_review: question.needsReview,
       }))
+    for (const question of questionPayload) {
+      if (!branches.includes(question.branch)) { setError('Her soru için doğru branşı seçmelisin.'); return }
+      if (question.question_number !== null && (!Number.isSafeInteger(question.question_number) || question.question_number < 1)) { setError('Soru numarası 1 veya daha büyük tam sayı olmalı.'); return }
+    }
+    const branchResults = general ? branches.map((branch) => ({
+      branch,
+      correct_count: Number(branchScores[branch]?.correct || 0),
+      wrong_count: Number(branchScores[branch]?.wrong || 0),
+      blank_count: Number(branchScores[branch]?.blank || 0),
+    })) : []
 
     setBusy(true)
     try {
       await onSave({
         exam: {
-          subject: form.subject,
-          title: form.title.trim(),
-          exam_date: form.examDate,
-          correct_count: counts[0],
-          wrong_count: counts[1],
-          blank_count: counts[2],
-          notes: form.notes.trim(),
+          subject: form.subject, title: form.title.trim(), exam_date: form.examDate,
+          correct_count: counts.correct, wrong_count: counts.wrong, blank_count: counts.blank,
+          notes: form.notes.trim(), branch_results: branchResults,
         },
         topics: topicPayload,
         questions: questionPayload,
-        questionFiles: questions.filter((question) => question.files.length > 0).map((question) => ({
-          clientRef: question.rowId,
-          files: question.files,
-        })),
+        questionFiles: questions.filter((question) => question.files.length > 0).map((question) => ({ clientRef: question.rowId, files: question.files })),
       })
-    } catch (saveError) {
-      setError(saveError?.message || 'Deneme kaydedilemedi.')
-    } finally {
-      setBusy(false)
-    }
+    } catch (saveError) { setError(saveError?.message || 'Deneme kaydedilemedi.') }
+    finally { setBusy(false) }
   }
+
+  const addTopic = () => setTopics((current) => [...current, {
+    rowId: createRowId(), name: '', branch: form.subject === 'TYT Genel' ? TYT_BRANCHES[0] : form.subject === 'AYT Genel' ? AYT_BRANCHES[0] : form.subject, wrong: '0', blank: '0',
+  }])
+  const addQuestion = () => setQuestions((current) => [...current, {
+    rowId: createRowId(), number: '', topic: '', branch: form.subject === 'TYT Genel' ? TYT_BRANCHES[0] : form.subject === 'AYT Genel' ? AYT_BRANCHES[0] : form.subject,
+    status: 'wrong', errorType: '', note: '', correctOption: '', needsReview: false, files: [],
+  }])
 
   return (
     <div className="modal-backdrop" role="presentation" onMouseDown={(event) => { if (event.target === event.currentTarget && !busy) onClose() }}>
       <section className="modal-panel create-exam-panel" role="dialog" aria-modal="true" aria-labelledby="create-exam-title">
-        <div className="modal-heading">
-          <div><span className="section-kicker">YÖNETİCİ İŞLEMİ</span><h2 id="create-exam-title">Yeni deneme ekle</h2></div>
-          <button className="modal-close-button" type="button" onClick={onClose} disabled={busy} aria-label="Kapat">×</button>
-        </div>
+        <div className="modal-heading"><div><span className="section-kicker">YÖNETİCİ İŞLEMİ</span><h2 id="create-exam-title">Yeni deneme ekle</h2></div><button className="modal-close-button" type="button" onClick={onClose} disabled={busy} aria-label="Kapat">×</button></div>
         <form onSubmit={submit} className="admin-form">
-        <section className="form-section">
-  <div className="form-section-heading">
-    <div>
-      <h3>Sadece soru ekle</h3>
-      <p>Deneme oluşturmadan bağımsız soru kaydet.</p>
-    </div>
-    <button
-      className="form-secondary-button compact-button"
-      type="button"
-      onClick={onOpenStandalone}
-    >
-      + Soru ekle
-    </button>
-  </div>
-</section>
+          <section className="form-section"><div className="form-section-heading"><div><h3>Bağımsız soru arşivi</h3><p>Deneme oluşturmadan soru kaydetmek için bu ekranı kullan.</p></div><button className="form-secondary-button compact-button" type="button" onClick={onOpenStandalone}>+ Soru ekle</button></div></section>
           <div className="form-grid two-columns">
-            <label className="form-field">
-              <span>Ders</span>
-              <select value={form.subject} onChange={(event) => setField('subject', event.target.value)}>
-                {subjects.map((subject) => <option key={subject} value={subject}>{subject}</option>)}
-              </select>
-            </label>
-            <label className="form-field">
-              <span>Deneme tarihi</span>
-              <input type="date" value={form.examDate} onChange={(event) => setField('examDate', event.target.value)} required />
-            </label>
+            <label className="form-field"><span>Ders / sınav türü</span><select value={form.subject} onChange={(event) => { const subject = event.target.value; setField('subject', subject); setTopics((current) => current.map((topic) => ({ ...topic, branch: subject === 'TYT Genel' ? TYT_BRANCHES[0] : subject === 'AYT Genel' ? AYT_BRANCHES[0] : subject }))); setQuestions((current) => current.map((question) => ({ ...question, branch: subject === 'TYT Genel' ? TYT_BRANCHES[0] : subject === 'AYT Genel' ? AYT_BRANCHES[0] : subject }))) }}>{subjects.map((subject) => <option key={subject} value={subject}>{subject}</option>)}</select></label>
+            <label className="form-field"><span>Deneme tarihi</span><input type="date" value={form.examDate} onChange={(event) => setField('examDate', event.target.value)} required /></label>
           </div>
-
-          <label className="form-field">
-            <span>Deneme adı</span>
-            <input type="text" maxLength={120} placeholder="Örn. Orijinal - 4" value={form.title} onChange={(event) => setField('title', event.target.value)} required />
-          </label>
+          <label className="form-field"><span>Deneme adı</span><input type="text" maxLength={120} placeholder="Örn. Orijinal - 4" value={form.title} onChange={(event) => setField('title', event.target.value)} required /></label>
 
           <section className="form-section">
-            <div className="form-section-heading"><h3>Deneme sonucu</h3><span className="net-preview">Net: {currentNet}</span></div>
-            <div className="form-grid three-columns">
-              <label className="form-field"><span>Doğru</span><input type="number" min="0" step="1" required value={form.correct} onChange={(event) => setField('correct', event.target.value)} /></label>
-              <label className="form-field"><span>Yanlış</span><input type="number" min="0" step="1" required value={form.wrong} onChange={(event) => setField('wrong', event.target.value)} /></label>
-              <label className="form-field"><span>Boş</span><input type="number" min="0" step="1" required value={form.blank} onChange={(event) => setField('blank', event.target.value)} /></label>
-            </div>
-          </section>
-
-          <section className="form-section">
-            <div className="form-section-heading">
-              <div><h3>Konu dağılımı</h3><p>Her konu için yanlış ve boş sayılarını gir.</p></div>
-              <button className="form-secondary-button compact-button" type="button" onClick={() => setTopics((current) => [...current, { rowId: createRowId(), name: '', wrong: '0', blank: '0' }])}>+ Konu ekle</button>
-            </div>
-            {topics.length ? (
-              <div className="dynamic-row-list">
-                {topics.map((topic) => (
-                  <div className="topic-input-row" key={topic.rowId}>
-                    <input aria-label="Konu adı" type="text" maxLength={120} placeholder="Konu adı" value={topic.name} onChange={(event) => updateTopic(topic.rowId, 'name', event.target.value)} />
-                    <input aria-label="Yanlış sayısı" type="number" min="0" step="1" placeholder="Yanlış" value={topic.wrong} onChange={(event) => updateTopic(topic.rowId, 'wrong', event.target.value)} />
-                    <input aria-label="Boş sayısı" type="number" min="0" step="1" placeholder="Boş" value={topic.blank} onChange={(event) => updateTopic(topic.rowId, 'blank', event.target.value)} />
-                    <button className="remove-row-button" type="button" onClick={() => setTopics((current) => current.filter((item) => item.rowId !== topic.rowId))} aria-label="Konuyu kaldır">×</button>
-                  </div>
-                ))}
+            <div className="form-section-heading"><h3>{general ? `${examType} genel deneme branş sonuçları` : 'Deneme sonucu'}</h3><span className="net-preview">Toplam net: {currentNet}</span></div>
+            {general ? (
+              <div className="branch-score-list">
+                {branches.map((branch) => <div className="branch-score-card" key={branch}><strong>{branch}</strong><div className="form-grid three-columns"><label className="form-field"><span>Doğru</span><input type="number" min="0" step="1" value={branchScores[branch]?.correct ?? '0'} onChange={(event) => setBranchScore(branch, 'correct', event.target.value)} /></label><label className="form-field"><span>Yanlış</span><input type="number" min="0" step="1" value={branchScores[branch]?.wrong ?? '0'} onChange={(event) => setBranchScore(branch, 'wrong', event.target.value)} /></label><label className="form-field"><span>Boş</span><input type="number" min="0" step="1" value={branchScores[branch]?.blank ?? '0'} onChange={(event) => setBranchScore(branch, 'blank', event.target.value)} /></label></div></div>)}
+                <div className="form-hint">Toplam doğru {counts.correct} · toplam yanlış {counts.wrong} · toplam boş {counts.blank}. Her branşın neti ayrı hesaplanır; toplam net otomatik oluşur.</div>
               </div>
-            ) : <div className="form-hint">Henüz konu eklenmedi. Konu analizi girmek için “Konu ekle” düğmesini kullan.</div>}
+            ) : <div className="form-grid three-columns"><label className="form-field"><span>Doğru</span><input type="number" min="0" step="1" required value={form.correct} onChange={(event) => setField('correct', event.target.value)} /></label><label className="form-field"><span>Yanlış</span><input type="number" min="0" step="1" required value={form.wrong} onChange={(event) => setField('wrong', event.target.value)} /></label><label className="form-field"><span>Boş</span><input type="number" min="0" step="1" required value={form.blank} onChange={(event) => setField('blank', event.target.value)} /></label></div>}
           </section>
 
           <section className="form-section">
-            <div className="form-section-heading">
-              <div><h3>Yanlış ve boş soru kayıtları</h3><p>Her soruya fotoğraf ekleyebilirsin. PNG dosyaları kayıpsız optimize edilir; JPEG ve WebP dosyaları kalite kaybı olmadan orijinal hâliyle saklanır.</p></div>
-              <button className="form-secondary-button compact-button" type="button" onClick={() => setQuestions((current) => [...current, { rowId: createRowId(), number: '', topic: '', status: 'wrong', errorType: '', note: '', correctOption: '', needsReview: false, files: [] }])}>+ Soru ekle</button>
-            </div>
-            {questions.length ? (
-              <div className="question-input-list">
-                {questions.map((question, index) => (
-                  <div className="question-input-card" key={question.rowId}>
-                    <div className="question-input-card-heading">
-                      <strong>Soru kaydı {index + 1}</strong>
-                      <button className="remove-row-button" type="button" onClick={() => setQuestions((current) => current.filter((item) => item.rowId !== question.rowId))} aria-label="Soru kaydını kaldır">×</button>
-                    </div>
-                    <div className="form-grid two-columns">
-                      <label className="form-field"><span>Soru numarası</span><input type="number" min="1" step="1" placeholder="Örn. 12" value={question.number} onChange={(event) => updateQuestion(question.rowId, 'number', event.target.value)} /></label>
-                      <label className="form-field"><span>Konu</span><input type="text" maxLength={120} placeholder="Örn. Fonksiyonlar" value={question.topic} onChange={(event) => updateQuestion(question.rowId, 'topic', event.target.value)} /></label>
-                    </div>
-                    <div className="form-grid two-columns">
-                      <label className="form-field"><span>Durum</span><select value={question.status} onChange={(event) => updateQuestion(question.rowId, 'status', event.target.value)}><option value="wrong">Yanlış</option><option value="blank">Boş</option></select></label>
-                      <label className="form-field"><span>Hata nedeni</span><select value={question.errorType} onChange={(event) => updateQuestion(question.rowId, 'errorType', event.target.value)}><option value="">Belirtilmedi</option><option value="Bilgi eksikliği">Bilgi eksikliği</option><option value="Dikkat hatası">Dikkat hatası</option><option value="İşlem hatası">İşlem hatası</option><option value="Süre yetmedi">Süre yetmedi</option><option value="Yorumlama hatası">Yorumlama hatası</option></select></label>
-                    </div>
-                    <label className="form-field">
-                      <span>Doğru şık</span>
-                      <select
-                        value={question.correctOption}
-                        onChange={(event) => updateQuestion(question.rowId, 'correctOption', event.target.value)}
-                      >
-                        <option value="">Henüz seçilmedi</option>
-                        <option value="A">A şıkkı</option>
-                        <option value="B">B şıkkı</option>
-                        <option value="C">C şıkkı</option>
-                        <option value="D">D şıkkı</option>
-                        <option value="E">E şıkkı</option>
-                      </select>
-                    </label>
-                    <label className="form-field"><span>Kendi açıklamam</span><textarea rows="2" maxLength={2000} placeholder="Bu soruyla ilgili notun…" value={question.note} onChange={(event) => updateQuestion(question.rowId, 'note', event.target.value)} /></label>
-                    <div className="question-file-picker">
-                      <ImageFilePicker
-                        label="+ Bilgisayardan soru fotoğrafı seç"
-                        onFiles={(files) => addQuestionFiles(question.rowId, files)}
-                      />
-                      <small>{question.files.length} fotoğraf seçildi · Seçtiğin tüm fotoğraflar sırayla yüklenecek</small>
-                      {question.files.length > 0 && (
-                        <ul className="selected-file-list">
-                          {question.files.map((file, fileIndex) => (
-                            <li key={`${file.name}-${fileIndex}`}>
-                              <span>{file.name} · {(file.size / 1024).toFixed(0)} KB</span>
-                              <button type="button" className="remove-row-button" onClick={() => removeQuestionFile(question.rowId, fileIndex)} aria-label="Fotoğrafı listeden çıkar">×</button>
-                            </li>
-                          ))}
-                        </ul>
-                      )}
-                    </div>
-                    <label className="form-checkbox"><input type="checkbox" checked={question.needsReview} onChange={(event) => updateQuestion(question.rowId, 'needsReview', event.target.checked)} /><span>Tekrar çöz listesine ekle</span></label>
-                  </div>
-                ))}
+            <div className="form-section-heading"><div><h3>Konu dağılımı</h3><p>Bir konuyu seç veya yeni ad yaz. Yanlış/boş sayısı 0 olsa bile konu soru eşleştirmesinde kullanılabilir.</p></div><button className="form-secondary-button compact-button" type="button" onClick={addTopic}>+ Konu ekle</button></div>
+            {topics.length ? <div className="dynamic-row-list">{topics.map((topic) => {
+              const topicBranch = general ? topic.branch : form.subject
+              return <div className="topic-input-entry" key={topic.rowId}>
+                <div className="topic-input-row topic-input-row-extended">
+                  {general && <select aria-label="Konu branşı" value={topic.branch} onChange={(event) => updateTopic(topic.rowId, 'branch', event.target.value)}>{branches.map((item) => <option key={item} value={item}>{item}</option>)}</select>}
+                  <input aria-label="Konu adı" type="text" maxLength={120} placeholder="Konu adı (isteğe bağlı)" value={topic.name} onChange={(event) => updateTopic(topic.rowId, 'name', event.target.value)} />
+                  <input aria-label="Yanlış sayısı" type="number" min="0" step="1" placeholder="Yanlış" value={topic.wrong} onChange={(event) => updateTopic(topic.rowId, 'wrong', event.target.value)} />
+                  <input aria-label="Boş sayısı" type="number" min="0" step="1" placeholder="Boş" value={topic.blank} onChange={(event) => updateTopic(topic.rowId, 'blank', event.target.value)} />
+                  <button className="remove-row-button" type="button" onClick={() => setTopics((current) => current.filter((item) => item.rowId !== topic.rowId))} aria-label="Konuyu kaldır">×</button>
+                </div>
+                <TopicSelectionTable topics={topicSuggestions.filter((item) => item.branch === topicBranch).map((item) => item.name)} value={topic.name} onChange={(value) => updateTopic(topic.rowId, 'name', value)} name={`exam-topic-choice-${topic.rowId}`} />
               </div>
-            ) : <div className="form-hint">İstersen soru kayıtlarını şimdi ekleyebilir veya daha sonra yönetici panelinden tamamlayabiliriz.</div>}
+            })}</div> : <div className="form-hint">Konu bilgisi zorunlu değil. Konu analizi eklemek için “Konu ekle” düğmesini kullan.</div>}
           </section>
 
+          <section className="form-section">
+            <div className="form-section-heading"><div><h3>Yanlış ve boş soru kayıtları</h3><p>Soruya ait fotoğrafı ekleyebilir, isteğe bağlı konu ve doğru cevabı saklayabilirsin.</p></div><button className="form-secondary-button compact-button" type="button" onClick={addQuestion}>+ Soru ekle</button></div>
+            {questions.length ? <div className="question-input-list">{questions.map((question, index) => {
+              const questionBranch = general ? question.branch : form.subject
+              const eligibleTopics = [
+                ...topics.filter((item) => (general ? item.branch : form.subject) === questionBranch && item.name.trim()).map((item) => item.name.trim()),
+                ...topicSuggestions.filter((item) => item.branch === questionBranch).map((item) => item.name),
+              ]
+              return <div className="question-input-card" key={question.rowId}>
+                <div className="question-input-card-heading"><strong>Soru kaydı {index + 1}</strong><button className="remove-row-button" type="button" onClick={() => setQuestions((current) => current.filter((item) => item.rowId !== question.rowId))} aria-label="Soru kaydını kaldır">×</button></div>
+                <div className="form-grid two-columns">
+                  <label className="form-field"><span>Soru numarası</span><input type="number" min="1" step="1" placeholder="Örn. 12" value={question.number} onChange={(event) => updateQuestion(question.rowId, 'number', event.target.value)} /></label>
+                  {general && <label className="form-field"><span>Branş</span><select value={question.branch} onChange={(event) => updateQuestion(question.rowId, 'branch', event.target.value)}>{branches.map((item) => <option key={item} value={item}>{item}</option>)}</select></label>}
+                </div>
+                <label className="form-field"><span>Konu (isteğe bağlı)</span><input type="text" maxLength={120} placeholder="Tablodan seç veya yeni konu adı yaz" value={question.topic} onChange={(event) => updateQuestion(question.rowId, 'topic', event.target.value)} /></label>
+                <TopicSelectionTable topics={eligibleTopics} value={question.topic} onChange={(value) => updateQuestion(question.rowId, 'topic', value)} name={`create-question-topic-${question.rowId}`} />
+                <div className="form-grid two-columns"><label className="form-field"><span>Durum</span><select value={question.status} onChange={(event) => updateQuestion(question.rowId, 'status', event.target.value)}><option value="wrong">Yanlış</option><option value="blank">Boş</option></select></label><label className="form-field"><span>Hata nedeni</span><select value={question.errorType} onChange={(event) => updateQuestion(question.rowId, 'errorType', event.target.value)}><option value="">Belirtilmedi</option><option value="Bilgi eksikliği">Bilgi eksikliği</option><option value="Dikkat hatası">Dikkat hatası</option><option value="İşlem hatası">İşlem hatası</option><option value="Süre yetmedi">Süre yetmedi</option><option value="Yorumlama hatası">Yorumlama hatası</option></select></label></div>
+                <label className="form-field"><span>Doğru şık</span><select value={question.correctOption} onChange={(event) => updateQuestion(question.rowId, 'correctOption', event.target.value)}><option value="">Henüz seçilmedi</option>{['A','B','C','D','E'].map((item) => <option key={item} value={item}>{item} şıkkı</option>)}</select></label>
+                <label className="form-field"><span>Kendi açıklamam</span><textarea rows="2" maxLength={2000} placeholder="Bu soruyla ilgili notun…" value={question.note} onChange={(event) => updateQuestion(question.rowId, 'note', event.target.value)} /></label>
+                <div className="question-file-picker"><ImageFilePicker label="+ Bilgisayardan soru fotoğrafı seç" onFiles={(files) => addQuestionFiles(question.rowId, files)} /><small>{question.files.length} fotoğraf seçildi · JPEG/WebP orijinal kalitede; PNG kayıpsız optimize edilir.</small>{question.files.length > 0 && <ul className="selected-file-list">{question.files.map((file, fileIndex) => <li key={`${file.name}-${fileIndex}`}><span>{file.name} · {(file.size / 1024).toFixed(0)} KB</span><button type="button" className="remove-row-button" onClick={() => removeQuestionFile(question.rowId, fileIndex)} aria-label="Fotoğrafı listeden çıkar">×</button></li>)}</ul>}</div>
+                <label className="form-checkbox"><input type="checkbox" checked={question.needsReview} onChange={(event) => updateQuestion(question.rowId, 'needsReview', event.target.checked)} /><span>Tekrar çöz listesine ekle</span></label>
+              </div>
+            })}</div> : <div className="form-hint">İstersen soru kayıtlarını şimdi ekleyebilir veya daha sonra ekleyebilirsin.</div>}
+          </section>
           <label className="form-field"><span>Deneme hakkında not</span><textarea rows="3" maxLength={4000} placeholder="İsteğe bağlı genel not…" value={form.notes} onChange={(event) => setField('notes', event.target.value)} /></label>
-
           {error && <div className="form-error" role="alert">{error}</div>}
-          <div className="form-hint">Fotoğraf adedi için uygulama içi sınır yoktur. Büyük dosyalar parça parça yüklenir. PNG yalnızca kayıpsız küçültülebilirse optimize edilir; JPEG/WebP orijinal hâliyle saklanır. Supabase plan limitleri geçerlidir.</div>
-          <div className="modal-actions">
-            <button className="form-secondary-button" type="button" onClick={onClose} disabled={busy}>Vazgeç</button>
-            <button className="form-primary-button" type="submit" disabled={busy}>{busy ? 'Kaydediliyor…' : 'Denemeyi kaydet'}</button>
-          </div>
+          <div className="form-hint">Fotoğraf yükleme işlemi mevcut doğrudan ve TUS parça yükleme akışını kullanır. Fotoğraf kayıt yöntemi ve kalite ayarları değiştirilmedi.</div>
+          <div className="modal-actions"><button className="form-secondary-button" type="button" onClick={onClose} disabled={busy}>Vazgeç</button><button className="form-primary-button" type="submit" disabled={busy}>{busy ? 'Kaydediliyor…' : 'Denemeyi kaydet'}</button></div>
         </form>
       </section>
     </div>
